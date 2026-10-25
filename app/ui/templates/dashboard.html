@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="grid">
+  <aside class="sidebar">
+    <section id="projects-panel" class="card">
+      {% include "partials/projects.html" %}
+    </section>
+  </aside>
+
+  <section class="workspace">
+    {% if focused_project %}
+      <section id="briefing-panel" class="card">
+        {% include "partials/briefing.html" %}
+      </section>
+
+      <section id="work-items-panel" class="card">
+        {% include "partials/work_items.html" %}
+      </section>
+
+      <div class="two-col">
+        <section id="approvals-panel" class="card">
+          {% include "partials/approvals.html" %}
+        </section>
+
+        <section id="runs-panel" class="card">
+          {% include "partials/runs.html" %}
+        </section>
+      </div>
+    {% else %}
+      <section class="card empty-state">
+        <h2>Welcome to Tessella</h2>
+        <p>Register a local repository on the left to restore project context and manage worktrees safely.</p>
+      </section>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

@@ -1,0 +1,47 @@
+<h2>Recent Runs</h2>
+<form class="inline-form" method="post" action="/runs" hx-post="/runs" hx-target="#runs-panel" hx-swap="innerHTML" style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+  <input type="hidden" name="project_id" value="{{ focused_project.id }}">
+  <input type="hidden" name="execution_mode" value="READ_ONLY">
+  <select name="workflow_type" style="padding: 0.3rem 0.5rem;">
+    <option value="ask" selected>Ask</option>
+    <option value="research">Research</option>
+    <option value="plan">Plan</option>
+  </select>
+  <select name="adapter_name" style="padding: 0.3rem 0.5rem;">
+    <option value="noop" selected>Noop</option>
+    <option value="hermes">Hermes</option>
+  </select>
+  <input type="text" name="prompt_text" placeholder="Prompt (e.g. ask question or inspect)..." style="flex: 1; min-width: 180px;">
+  <button type="submit">Start Run</button>
+</form>
+
+<ul class="item-list">
+  {% for r in runs %}
+  <li class="item-row" style="display: flex; justify-content: space-between; align-items: flex-start;">
+    <div style="flex: 1;">
+      <strong>Run #{{ r.id }}</strong>
+      <span class="tag">{{ r.workflow_type }}</span>
+      <span class="tag">{{ r.execution_mode }}</span>
+      <span class="tag">{{ r.adapter_name }}</span>
+      <span class="tag status-{{ r.status|lower }}">{{ r.status }}</span>
+      <div class="meta">{{ r.summary_text or r.prompt_text }}</div>
+      {% if r.status == 'PAUSED_ON_USER' %}
+      <form class="inline-form" method="post" action="/runs/{{ r.id }}/answer" hx-post="/runs/{{ r.id }}/answer" hx-target="#runs-panel" hx-swap="innerHTML" style="margin-top: 0.4rem;">
+        <input type="text" name="answer" required placeholder="Type answer to agent question...">
+        <button type="submit" class="btn-small approve">Answer & Resume</button>
+      </form>
+      {% endif %}
+    </div>
+    <div class="actions" style="display: flex; gap: 0.3rem; margin-left: 0.5rem;">
+      <button type="button" class="btn-small" hx-get="/runs/{{ r.id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML">Inspect</button>
+      {% if r.status in ['QUEUED', 'RUNNING'] %}
+      <form method="post" action="/runs/{{ r.id }}/cancel" hx-post="/runs/{{ r.id }}/cancel" hx-target="#runs-panel" hx-swap="innerHTML" style="display: inline;">
+        <button type="submit" class="btn-small reject">Cancel</button>
+      </form>
+      {% endif %}
+    </div>
+  </li>
+  {% else %}
+  <li class="muted">No runs recorded yet.</li>
+  {% endfor %}
+</ul>

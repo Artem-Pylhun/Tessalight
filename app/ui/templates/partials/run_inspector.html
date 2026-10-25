@@ -1,0 +1,62 @@
+<div class="run-inspector">
+  <div class="panel-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+    <div>
+      <h3 style="margin: 0;">Run #{{ run.id }} Details</h3>
+      <span class="tag">{{ run.workflow_type }}</span>
+      <span class="tag">{{ run.execution_mode }}</span>
+      <span class="tag status-{{ run.status|lower }}">{{ run.status }}</span>
+    </div>
+    <div>
+      <button class="btn-small" hx-get="/runs?project_id={{ run.project_id }}" hx-target="#runs-panel" hx-swap="innerHTML">Back to Runs</button>
+    </div>
+  </div>
+
+  <div class="meta-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0.5rem; background: var(--bg-card, #1a1a24); padding: 0.75rem; border-radius: 4px; margin-bottom: 1rem; border: 1px solid var(--border-color, #2a2a3a);">
+    <div><small>Adapter</small><div><strong>{{ run.adapter_name }}</strong></div></div>
+    <div><small>Model</small><div><strong>{{ run.model_name or 'default' }}</strong></div></div>
+    <div><small>Duration</small><div><strong>{{ run.duration_ms or 0 }} ms</strong></div></div>
+    <div><small>Prompt Tokens</small><div><strong>{{ run.prompt_tokens if run.prompt_tokens is not none else '-' }}</strong></div></div>
+    <div><small>Completion Tokens</small><div><strong>{{ run.completion_tokens if run.completion_tokens is not none else '-' }}</strong></div></div>
+  </div>
+
+  {% if run.summary_text %}
+  <div style="margin-bottom: 1rem;">
+    <small>Summary</small>
+    <div style="padding: 0.5rem; background: rgba(255, 255, 255, 0.03); border-radius: 4px;">{{ run.summary_text }}</div>
+  </div>
+  {% endif %}
+
+  {% if run.error_message %}
+  <div class="alert danger" style="padding: 0.5rem; background: rgba(239, 68, 68, 0.1); border-left: 3px solid #ef4444; margin-bottom: 1rem;">
+    <strong>Error:</strong> {{ run.error_message }}
+  </div>
+  {% endif %}
+
+  <h4>Trace Events ({{ traces|length }})</h4>
+  <ul class="item-list traces-list" style="max-height: 400px; overflow-y: auto;">
+    {% for t in traces %}
+    <li class="item-row trace-item" style="padding: 0.5rem; border-bottom: 1px solid rgba(255, 255, 255, 0.05);">
+      <div style="display: flex; justify-content: space-between; align-items: baseline;">
+        <span>
+          <strong>#{{ t.seq }}</strong>
+          <span class="tag tag-{{ t.event_type }}">{{ t.event_type }}</span>
+          {% if t.redacted %}<span class="tag" style="background: #eab308; color: #000;">REDACTED</span>{% endif %}
+          {% if t.truncated %}<span class="tag" style="background: #f97316; color: #fff;">TRUNCATED</span>{% endif %}
+        </span>
+        <small class="muted">{{ t.created_at }}</small>
+      </div>
+      <div style="margin-top: 0.25rem;">
+        <pre style="margin: 0; padding: 0.4rem; background: rgba(0, 0, 0, 0.25); border-radius: 3px; font-size: 0.8rem; overflow-x: auto; white-space: pre-wrap; word-break: break-all;"><code>{{ t.payload_json }}</code></pre>
+      </div>
+    </li>
+    {% else %}
+    <li class="muted">No trace events recorded yet.</li>
+    {% endfor %}
+  </ul>
+
+  {% if run.status in ['QUEUED', 'RUNNING'] %}
+  <div hx-get="/runs/{{ run.id }}/inspect" hx-trigger="every 1s" hx-target="#runs-panel" hx-swap="innerHTML" style="margin-top: 0.5rem; text-align: center;">
+    <small class="muted">Live run in progress... auto-refreshing trace inspector</small>
+  </div>
+  {% endif %}
+</div>

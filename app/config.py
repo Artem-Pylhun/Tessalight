@@ -1,0 +1,242 @@
+"""Configuration, environment loading, and portable path expansion for Tessella."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+import re
+
+
+class ConfigError(ValueError):
+    """Raised when configuration or path expansion is invalid."""
+
+
+ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
+_ROOT_VAR_PATTERN = re.compile(r"\$\{?(CODE_ROOT|VAULT_ROOT)\}?")
+
+
+def validate_loopback_host(host: str) -> str:
+    """Ensure the server host is strictly loopback-bound."""
+    normalized = host.strip().lower()
+    if normalized not in ALLOWED_LOOPBACK_HOSTS:
+        raise ConfigError(
+            f"Refusing to bind UI to non-loopback host {host!r}; "
+            "allowed hosts are '127.0.0.1' and 'localhost'."
+        )
+    return normalized
+
+
+def normalize_working_directory(raw_dir: str) -> str:
+    """Canonicalize a working directory path to prevent path-aliasing lock bypasses."""
+    cleaned = raw_dir.strip()
+    if not cleaned:
+        return ""
+    resolved = Path(cleaned).expanduser().resolve()
+    canonical = os.path.normcase(str(resolved)).replace("\\", "/")
+    if len(canonical) > 3 and canonical.endswith("/"):
+        canonical = canonical.rstrip("/")
+    return canonical
+
+
+def is_machine_specific_path(raw_path: str) -> bool:
+    """Return True if path is an absolute path that does not use $CODE_ROOT or $VAULT_ROOT."""
+    cleaned = raw_path.strip()
+    if not cleaned:
+        return False
+    if (
+        "$CODE_ROOT" in cleaned
+        or "${CODE_ROOT}" in cleaned
+        or "$VAULT_ROOT" in cleaned
+        or "${VAULT_ROOT}" in cleaned
+    ):
+        return False
+    if (
+        cleaned.startswith(("/", "\\"))
+        or ":" in cleaned
+        or PureWindowsPath(cleaned).is_absolute()
+        or PurePosixPath(cleaned).is_absolute()
+    ):
+        return True
+    return False
+
+
+
+def expand_configured_path(
+    raw_path: str,
+    *,
+    code_root: Path | None = None,
+    vault_root: Path | None = None,
+) -> Path:
+    """Deterministically expand $CODE_ROOT / $VAULT_ROOT and ~ without shell evaluation."""
+    if not raw_path or not raw_path.strip():
+        raise ConfigError("Path cannot be empty.")
+
+    def _replace_var(match: re.Match[str]) -> str:
+        var_name = match.group(1)
+        if var_name == "CODE_ROOT":
+            if code_root is None:
+                raise ConfigError(
+                    f"Path {raw_path!r} references $CODE_ROOT, but CODE_ROOT is not configured."
+                )
+            return str(code_root)
+        if var_name == "VAULT_ROOT":
+            if vault_root is None:
+                raise ConfigError(
+                    f"Path {raw_path!r} references $VAULT_ROOT, but VAULT_ROOT is not configured."
+                )
+            return str(vault_root)
+        raise ConfigError(f"Unsupported path variable: {var_name}")
+
+    expanded = _ROOT_VAR_PATTERN.sub(_replace_var, raw_path.strip())
+    return Path(expanded).expanduser().resolve()
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """Application settings resolved from environment or explicit overrides."""
+
+    data_dir: Path
+    db_path: Path
+    worktrees_dir: Path
+    code_root: Path | None = None
+    vault_root: Path | None = None
+    host: str = "127.0.0.1"
+    port: int = 8780
+    trace_payload_max_bytes: int = 16_384
+    llm_base_url: str | None = None
+    llm_model: str = "default"
+    llm_api_key: str | None = None
+    hermes_bin: str = "hermes"
+    max_concurrent_runs: int = 2
+
+    def __post_init__(self) -> None:
+        validate_loopback_host(self.host)
+        if not (1 <= self.port <= 65535):
+            raise ConfigError(f"Invalid port: {self.port}")
+        if self.trace_payload_max_bytes < 256:
+            raise ConfigError("trace_payload_max_bytes must be at least 256 bytes.")
+        if self.max_concurrent_runs < 1:
+            raise ConfigError("max_concurrent_runs must be at least 1.")
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        data_dir: Path | None = None,
+        db_path: Path | None = None,
+        worktrees_dir: Path | None = None,
+        code_root: Path | None = None,
+        vault_root: Path | None = None,
+        host: str | None = None,
+        port: int | None = None,
+        llm_base_url: str | None = None,
+        llm_model: str | None = None,
+        llm_api_key: str | None = None,
+        hermes_bin: str | None = None,
+        max_concurrent_runs: int | None = None,
+    ) -> Settings:
+        env_data = os.environ.get("TESSELLA_DATA_DIR")
+        resolved_data_dir = (
+            data_dir
+            if data_dir is not None
+            else (Path(env_data).expanduser().resolve() if env_data else (Path.home() / ".tessella").resolve())
+        )
+
+        env_db = os.environ.get("TESSELLA_DB_PATH")
+        resolved_db_path = (
+            db_path
+            if db_path is not None
+            else (Path(env_db).expanduser().resolve() if env_db else (resolved_data_dir / "tessella.db"))
+        )
+
+        env_wt = os.environ.get("TESSELLA_WORKTREES_DIR")
+        resolved_worktrees = (
+            worktrees_dir
+            if worktrees_dir is not None
+            else (Path(env_wt).expanduser().resolve() if env_wt else (resolved_data_dir / "worktrees"))
+        )
+
+        env_code = os.environ.get("CODE_ROOT") or os.environ.get("TESSELLA_CODE_ROOT")
+        resolved_code_root = (
+            code_root.expanduser().resolve()
+            if code_root is not None
+            else (Path(env_code).expanduser().resolve() if env_code else None)
+        )
+
+        env_vault = os.environ.get("VAULT_ROOT") or os.environ.get("TESSELLA_VAULT_ROOT")
+        resolved_vault_root = (
+            vault_root.expanduser().resolve()
+            if vault_root is not None
+            else (Path(env_vault).expanduser().resolve() if env_vault else None)
+        )
+
+        resolved_host = host if host is not None else os.environ.get("TESSELLA_HOST", "127.0.0.1")
+        resolved_port = port if port is not None else int(os.environ.get("TESSELLA_PORT", "8780"))
+
+        resolved_llm_base = (
+            llm_base_url
+            if llm_base_url is not None
+            else os.environ.get("TESSELLA_LLM_BASE_URL")
+        )
+        resolved_llm_model = (
+            llm_model
+            if llm_model is not None
+            else os.environ.get("TESSELLA_LLM_MODEL", "default")
+        )
+        resolved_llm_key = (
+            llm_api_key
+            if llm_api_key is not None
+            else os.environ.get("TESSELLA_LLM_API_KEY")
+        )
+        resolved_hermes_bin = (
+            hermes_bin
+            if hermes_bin is not None
+            else os.environ.get("TESSELLA_HERMES_BIN", "hermes")
+        )
+        raw_max_concurrent = (
+            max_concurrent_runs
+            if max_concurrent_runs is not None
+            else os.environ.get("TESSELLA_MAX_CONCURRENT_RUNS")
+        )
+        resolved_max_concurrent = (
+            int(raw_max_concurrent) if raw_max_concurrent is not None else 2
+        )
+
+        return cls(
+            data_dir=resolved_data_dir,
+            db_path=resolved_db_path,
+            worktrees_dir=resolved_worktrees,
+            code_root=resolved_code_root,
+            vault_root=resolved_vault_root,
+            host=resolved_host,
+            port=resolved_port,
+            llm_base_url=resolved_llm_base,
+            llm_model=resolved_llm_model,
+            llm_api_key=resolved_llm_key,
+            hermes_bin=resolved_hermes_bin,
+            max_concurrent_runs=resolved_max_concurrent,
+        )
+
+    def resolve_repo_path(self, raw_repo_path: str) -> Path:
+        """Expand a project repository path ($CODE_ROOT/... or literal path)."""
+        return expand_configured_path(
+            raw_repo_path,
+            code_root=self.code_root,
+            vault_root=self.vault_root,
+        )
+
+    def resolve_obsidian_folder(self, raw_obsidian_path: str) -> Path | None:
+        """Resolve a project's folder inside the configured Obsidian vault."""
+        cleaned = raw_obsidian_path.strip()
+        if not cleaned:
+            return self.vault_root
+        if "$VAULT_ROOT" in cleaned or "${VAULT_ROOT}" in cleaned:
+            return expand_configured_path(
+                cleaned,
+                code_root=self.code_root,
+                vault_root=self.vault_root,
+            )
+        if self.vault_root is None:
+            raise ConfigError("VAULT_ROOT is not configured; cannot resolve Obsidian folder.")
+        return (self.vault_root / cleaned).resolve()

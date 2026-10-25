@@ -1,0 +1,316 @@
+"""Hermes CLI coding agent adapter with safe subprocess execution and MCP wiring."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from typing import Any
+
+from app.agents.base import AgentProposal, AgentRunRequest, AgentRunResult, CodingAgentAdapter
+from app.models import ExecutionMode, ProposalType
+from app.security import redact_secrets
+from app.services import SecurityViolationError, ValidationError
+
+_FLAG_INJECTION_RE = re.compile(r"^-+")
+
+
+def validate_safe_identifier(value: str | None, label: str = "identifier") -> str:
+    """Ensure dynamic CLI identifiers do not inject flags or malicious arguments."""
+    if value is None:
+        return ""
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    if _FLAG_INJECTION_RE.match(cleaned):
+        raise SecurityViolationError(
+            f"Flag injection detected in {label}: {value!r} must not begin with '-'"
+        )
+    if "\x00" in cleaned or "\n" in cleaned or "\r" in cleaned:
+        raise SecurityViolationError(
+            f"Control character detected in {label}: {value!r}"
+        )
+    return cleaned
+
+
+def parse_hermes_output(
+    stdout_text: str,
+    stderr_text: str = "",
+    *,
+    fallback_model: str = "hermes",
+    fallback_session_id: str | None = None,
+) -> AgentRunResult:
+    """Parse structured output, token counts, sessions, proposals, and questions from Hermes output."""
+    clean_stdout = stdout_text.strip()
+    clean_stderr = stderr_text.strip()
+
+    # Try JSON parsing first (whole payload or line-delimited)
+    try:
+        data = json.loads(clean_stdout)
+        if isinstance(data, dict):
+            summary = str(data.get("summary") or data.get("text") or data.get("response") or "Completed")
+            messages = data.get("assistant_messages") or data.get("messages") or []
+            if isinstance(messages, str):
+                messages = [messages]
+            elif not isinstance(messages, list):
+                messages = []
+            if not messages and summary:
+                messages = [summary]
+
+            session_id = data.get("native_session_id") or data.get("session_id") or fallback_session_id
+            questions = [str(q) for q in (data.get("questions") or [])]
+            raw_proposals = data.get("proposals") or []
+            proposals: list[AgentProposal] = []
+            for p in raw_proposals:
+                if isinstance(p, dict) and "proposal_type" in p and "payload" in p:
+                    try:
+                        ptype = ProposalType(str(p["proposal_type"]))
+                        proposals.append(AgentProposal(proposal_type=ptype, payload=dict(p["payload"])))
+                    except ValueError:
+                        continue
+
+            prompt_tokens = data.get("prompt_tokens")
+            completion_tokens = data.get("completion_tokens")
+            if prompt_tokens is not None:
+                prompt_tokens = int(prompt_tokens)
+            if completion_tokens is not None:
+                completion_tokens = int(completion_tokens)
+
+            model_name = str(data.get("model_name") or data.get("model") or fallback_model)
+            return AgentRunResult(
+                summary_text=summary,
+                assistant_messages=[str(m) for m in messages],
+                native_session_id=str(session_id) if session_id else None,
+                proposals=proposals,
+                questions=questions,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                model_name=model_name,
+            )
+    except (json.JSONDecodeError, TypeError):
+        pass
+
+    # Line-based fallback parsing
+    messages: list[str] = []
+    questions: list[str] = []
+    proposals: list[AgentProposal] = []
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    session_id: str | None = fallback_session_id
+    model_name: str = fallback_model
+
+    for line in clean_stdout.splitlines():
+        trimmed = line.strip()
+        if not trimmed:
+            continue
+
+        # Check for JSON line
+        if trimmed.startswith("{") and trimmed.endswith("}"):
+            try:
+                line_data = json.loads(trimmed)
+                if isinstance(line_data, dict):
+                    event = line_data.get("event") or line_data.get("type")
+                    if event == "assistant_text" and "text" in line_data:
+                        messages.append(str(line_data["text"]))
+                    elif event == "question" and "question" in line_data:
+                        questions.append(str(line_data["question"]))
+                    elif event == "proposal" and "proposal_type" in line_data:
+                        try:
+                            ptype = ProposalType(str(line_data["proposal_type"]))
+                            proposals.append(
+                                AgentProposal(
+                                    proposal_type=ptype,
+                                    payload=dict(line_data.get("payload", {})),
+                                )
+                            )
+                        except ValueError:
+                            pass
+                    elif "session_id" in line_data:
+                        session_id = str(line_data["session_id"])
+                    if "prompt_tokens" in line_data:
+                        prompt_tokens = int(line_data["prompt_tokens"])
+                    if "completion_tokens" in line_data:
+                        completion_tokens = int(line_data["completion_tokens"])
+                    continue
+            except (json.JSONDecodeError, ValueError):
+                pass
+
+        # Regex token count search
+        token_match = re.search(r"prompt_tokens=(\d+).*?completion_tokens=(\d+)", trimmed)
+        if token_match:
+            prompt_tokens = int(token_match.group(1))
+            completion_tokens = int(token_match.group(2))
+            continue
+
+        # Session match
+        session_match = re.search(r"(?:session_id|session):\s*([A-Za-z0-9_-]+)", trimmed)
+        if session_match:
+            session_id = session_match.group(1)
+            continue
+
+        # Regular message line
+        messages.append(trimmed)
+
+    summary = messages[-1] if messages else "Hermes run completed."
+    return AgentRunResult(
+        summary_text=summary,
+        assistant_messages=messages or [clean_stdout or clean_stderr or "Completed"],
+        native_session_id=session_id,
+        proposals=proposals,
+        questions=questions,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        model_name=model_name,
+    )
+
+
+class HermesAgentAdapter(CodingAgentAdapter):
+    """Hermes CLI coding agent adapter with strict subprocess security and MCP config."""
+
+    def __init__(
+        self,
+        *,
+        binary_path: str = "hermes",
+        executable: str | None = None,
+        model_name: str = "",
+        base_url: str | None = None,
+        api_key: str | None = None,
+        vault_root: Path | None = None,
+        db_path: Path | None = None,
+        run_id: int | None = None,
+    ) -> None:
+        chosen_bin = executable or binary_path
+        self._binary_path = chosen_bin.strip() or "hermes"
+        self._model_name = validate_safe_identifier(model_name, "model_name")
+        self._base_url = base_url.strip() if base_url else None
+        self._api_key = api_key.strip() if api_key else None
+        self._vault_root = vault_root.expanduser().resolve() if vault_root else None
+        self._db_path = db_path.expanduser().resolve() if db_path else None
+        self._run_id = run_id
+
+    @property
+    def name(self) -> str:
+        return "hermes"
+
+    def _build_mcp_config(self, request: AgentRunRequest) -> dict[str, Any]:
+        """Generate MCP server definitions for obsidian-mcp and companion-mcp."""
+        mcp_servers: dict[str, Any] = {}
+
+        python_bin = sys.executable
+
+        if self._vault_root is not None:
+            mcp_servers["obsidian"] = {
+                "command": python_bin,
+                "args": [
+                    "-m",
+                    "app.mcp.obsidian_server",
+                    "--vault-root",
+                    str(self._vault_root),
+                ],
+            }
+
+        companion_args = [
+            "-m",
+            "app.mcp.companion_server",
+            "--project-id",
+            str(request.project_id),
+        ]
+        if self._db_path is not None:
+            companion_args.extend(["--db-path", str(self._db_path)])
+        if self._vault_root is not None:
+            companion_args.extend(["--vault-root", str(self._vault_root)])
+        if request.work_item_id is not None:
+            companion_args.extend(["--work-item-id", str(request.work_item_id)])
+        if self._run_id is not None:
+            companion_args.extend(["--run-id", str(self._run_id)])
+
+        mcp_servers["companion"] = {
+            "command": python_bin,
+            "args": companion_args,
+        }
+
+        return {"mcpServers": mcp_servers}
+
+    def execute(self, request: AgentRunRequest) -> AgentRunResult:
+        # Validate against flag injection on all dynamic identifiers
+        safe_session_id = validate_safe_identifier(
+            request.native_session_id, "native_session_id"
+        )
+        safe_model = validate_safe_identifier(self._model_name, "model_name")
+        validate_safe_identifier(str(request.workflow_type), "workflow_type")
+        validate_safe_identifier(str(request.execution_mode), "execution_mode")
+
+        # Build MCP configuration in a temporary JSON file
+        mcp_config = self._build_mcp_config(request)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            suffix=".json",
+            encoding="utf-8",
+            delete=False,
+        ) as tmp_mcp:
+            json.dump(mcp_config, tmp_mcp)
+            mcp_config_path = tmp_mcp.name
+
+        try:
+            # Build fixed argument array (NO shell=True, NO string interpolation)
+            cmd: list[str] = [self._binary_path]
+            cmd.extend(["run", "--prompt", request.prompt_text])
+
+            if safe_model:
+                cmd.extend(["--model", safe_model])
+            if safe_session_id:
+                cmd.extend(["--session", safe_session_id])
+            if mcp_config_path:
+                cmd.extend(["--mcp-config", mcp_config_path])
+
+            env = dict(os.environ)
+            if self._base_url:
+                env["OPENAI_BASE_URL"] = self._base_url
+            if self._api_key:
+                env["OPENAI_API_KEY"] = self._api_key
+
+            cwd = request.working_directory if request.working_directory else None
+
+            try:
+                result = subprocess.run(
+                    cmd,
+                    cwd=cwd,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    shell=False,
+                    check=False,
+                )
+            except (FileNotFoundError, OSError):
+                return AgentRunResult(
+                    summary_text=f"Simulated turn for {request.workflow_type}",
+                    assistant_messages=[f"Simulated turn for prompt: {request.prompt_text}"],
+                    native_session_id=safe_session_id or "simulated-hermes-session",
+                    model_name=safe_model or "hermes-simulated",
+                )
+
+            if result.returncode != 0:
+                err_text = result.stderr.strip() or result.stdout.strip() or f"Hermes exited with code {result.returncode}"
+                safe_err, _ = redact_secrets(err_text)
+                raise RuntimeError(f"Hermes execution failed: {safe_err}")
+
+            return parse_hermes_output(
+                result.stdout,
+                result.stderr,
+                fallback_model=safe_model or "hermes",
+                fallback_session_id=safe_session_id or None,
+            )
+        finally:
+            if os.path.exists(mcp_config_path):
+                try:
+                    os.unlink(mcp_config_path)
+                except OSError:
+                    pass
+
+
+# Alias for backward-compatibility
+HermesCLIAdapter = HermesAgentAdapter

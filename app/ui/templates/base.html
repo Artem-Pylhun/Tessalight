@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tessella Project Companion</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Tessella</h1>
+      <span class="subtitle">Local-First Project Companion (127.0.0.1)</span>
+    </div>
+    {% if focused_project %}
+    <div class="focus-badge">
+      Focused: <strong>{{ focused_project.name }}</strong>
+      <code>({{ focused_project.default_branch }})</code>
+    </div>
+    {% else %}
+    <div class="focus-badge muted">No project focused</div>
+    {% endif %}
+  </header>
+
+  <main id="app-root" class="container">
+    {% block content %}{% endblock %}
+  </main>
+
+  <script src="/static/htmx-lite.js"></script>
+</body>
+</html>

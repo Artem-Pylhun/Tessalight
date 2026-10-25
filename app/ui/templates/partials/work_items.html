@@ -1,0 +1,53 @@
+<h2>Work Items</h2>
+<form class="inline-form" method="post" action="/work-items" hx-post="/work-items" hx-target="#work-items-panel" hx-swap="innerHTML">
+  <input type="hidden" name="project_id" value="{{ focused_project.id }}">
+  <input type="text" name="title" required placeholder="New work item title...">
+  <select name="kind">
+    <option value="feature">feature</option>
+    <option value="bug">bug</option>
+    <option value="refactor">refactor</option>
+    <option value="research">research</option>
+    <option value="docs">docs</option>
+  </select>
+  <button type="submit">Add Work Item</button>
+</form>
+
+<ul class="item-list">
+  {% for wi in work_items %}
+  <li class="item-row">
+    <div>
+      <strong>#{{ wi.id }} {{ wi.title }}</strong>
+      <span class="tag">{{ wi.kind }}</span>
+      <span class="tag status-{{ wi.status | lower }}">{{ wi.status }}</span>
+      {% if wi.branch_name %}
+      <div class="meta">Branch: <code>{{ wi.branch_name }}</code> {% if wi.worktree_path %}| Worktree: <code>{{ wi.worktree_path }}</code>{% endif %}</div>
+      {% endif %}
+    </div>
+    <div class="actions">
+      {% if not wi.worktree_path and wi.kind in ('feature', 'bug', 'refactor') and wi.status not in ('DONE', 'ABANDONED') %}
+      <form method="post" action="/work-items/{{ wi.id }}/worktree" hx-post="/work-items/{{ wi.id }}/worktree" hx-target="#work-items-panel" hx-swap="innerHTML">
+        <button type="submit" class="btn-small">Create Worktree</button>
+      </form>
+      {% endif %}
+      {% if wi.kind in ('feature', 'bug', 'refactor') and wi.status in ('READY', 'IN_PROGRESS') %}
+      <form method="post" action="/work-items/{{ wi.id }}/continue" hx-post="/work-items/{{ wi.id }}/continue" hx-target="#work-items-panel" hx-swap="innerHTML">
+        <button type="submit" class="btn-small">Continue Coding</button>
+      </form>
+      {% endif %}
+      {% if wi.status in ('IN_PROGRESS', 'READY_FOR_REVIEW') %}
+      <form method="post" action="/work-items/{{ wi.id }}/handoff" hx-post="/work-items/{{ wi.id }}/handoff" hx-target="#approvals-panel" hx-swap="innerHTML">
+        <button type="submit" class="btn-small">Handoff</button>
+      </form>
+      {% endif %}
+      {% for next_state in allowed_transitions.get(wi.id, ()) %}
+      <form method="post" action="/work-items/{{ wi.id }}/transition" hx-post="/work-items/{{ wi.id }}/transition" hx-target="#work-items-panel" hx-swap="innerHTML">
+        <input type="hidden" name="to_status" value="{{ next_state }}">
+        <button type="submit" class="btn-small">&rarr; {{ next_state }}</button>
+      </form>
+      {% endfor %}
+    </div>
+  </li>
+  {% else %}
+  <li class="muted">No work items yet.</li>
+  {% endfor %}
+</ul>
