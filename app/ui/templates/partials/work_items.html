@@ -8,7 +8,8 @@
 
 <form class="inline-form workitem-create-bar" method="post" action="/work-items" hx-post="/work-items" hx-target="#work-items-panel" hx-swap="innerHTML">
   <input type="hidden" name="project_id" value="{{ focused_project.id }}">
-  <input type="text" name="title" required placeholder="New work item title (e.g. Add Antigravity CLI adapter)...">
+  <input type="text" id="wi-create-title" name="title" required placeholder="New work item title (e.g. Add Antigravity CLI adapter)...">
+  <button type="button" class="btn-voice-dictation" data-voice-target="#wi-create-title" title="Dictate work item title with voice">&#127908;</button>
   <select name="kind" title="Work item category">
     <option value="feature">&#9889; feature (worktree)</option>
     <option value="bug">&#128027; bug (worktree)</option>
@@ -101,20 +102,29 @@
       {# Latest Agent Thoughts Drawer #}
       {% set latest_run = wi_runs.get(wi.id) if wi_runs is defined else None %}
       {% if latest_run %}
-      <details class="thoughts-drawer" style="margin: 0.5rem 0; border: 1px solid var(--border-color, #333); border-radius: 6px; padding: 0.35rem 0.5rem; background: var(--card-subtle, #1a1a1a);">
+      <details class="thoughts-drawer" {% if latest_run.status == 'RUNNING' %}open{% endif %} style="margin: 0.5rem 0; border: 1px solid var(--border-color, #333); border-radius: 6px; padding: 0.35rem 0.5rem; background: var(--card-subtle, #1a1a1a);" {% if latest_run.status == 'RUNNING' %}data-stream-run-id="{{ latest_run.id }}"{% endif %}>
         <summary style="cursor: pointer; font-size: 0.85rem; display: flex; align-items: center; gap: 0.5rem; user-select: none;">
           <span>&#129504; Latest Agent Output (Run #{{ latest_run.id }})</span>
           <span class="tag status-{{ latest_run.status | lower }}">{{ latest_run.status }}</span>
+          {% if latest_run.status == 'RUNNING' %}
+          <span class="tag status-running" style="font-size: 0.72rem;">&#9889; Live Stream</span>
+          {% endif %}
           {% if latest_run.duration_ms %}
           <span class="muted" style="font-size: 0.75rem;">{{ latest_run.duration_ms }}ms</span>
           {% endif %}
         </summary>
         <div style="margin-top: 0.5rem; font-size: 0.85rem;">
+          {% if latest_run.status == 'RUNNING' %}
+          <div id="live-stream-{{ latest_run.id }}" class="live-stream-box" data-run-id="{{ latest_run.id }}">
+            <span class="stream-text">{{ latest_run.summary_text or latest_run.prompt_text }}</span><span class="stream-cursor"></span>
+          </div>
+          {% else %}
           <div style="background: rgba(0,0,0,0.3); padding: 0.5rem; border-radius: 4px; white-space: pre-wrap; font-family: monospace;">{{ latest_run.summary_text or latest_run.prompt_text }}</div>
+          {% endif %}
           {% if latest_run.error_message %}
           <div class="run-error-inline" style="margin-top: 0.25rem;">{{ latest_run.error_message }}</div>
           {% endif %}
-          <div style="margin-top: 0.5rem;">
+          <div style="margin-top: 0.5rem; display: flex; gap: 0.5rem;">
             <button type="button" class="btn-small btn-secondary" hx-get="/runs/{{ latest_run.id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML">Inspect Full Agent Traces &rarr;</button>
           </div>
         </div>
@@ -148,7 +158,8 @@
 
       {% if wi.kind in ('feature', 'bug', 'refactor') and wi.status not in ('DONE', 'ABANDONED', 'BLOCKED_ON_USER') %}
       <form class="coding-turn-bar" method="post" action="/work-items/{{ wi.id }}/continue" hx-post="/work-items/{{ wi.id }}/continue" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals">
-        <input type="text" name="prompt_text" placeholder="Coding instructions for {{ focused_project.preferred_adapter }} (or leave blank to continue)...">
+        <input type="text" id="coding-prompt-{{ wi.id }}" name="prompt_text" placeholder="Coding instructions for {{ focused_project.preferred_adapter }} (or leave blank to continue)...">
+        <button type="button" class="btn-voice-dictation" data-voice-target="#coding-prompt-{{ wi.id }}" title="Dictate prompt with voice">&#127908;</button>
         <button type="submit" class="btn-small btn-accent">&#9654; Continue Coding</button>
       </form>
       {% elif wi.kind in ('research', 'docs') and wi.status not in ('DONE', 'ABANDONED') %}
@@ -158,7 +169,8 @@
         <input type="hidden" name="workflow_type" value="{% if wi.kind == 'research' %}research{% else %}plan{% endif %}">
         <input type="hidden" name="execution_mode" value="READ_ONLY">
         <input type="hidden" name="adapter_name" value="{{ focused_project.preferred_adapter }}">
-        <input type="text" name="prompt_text" value="{{ wi.title }}" placeholder="Read-only research or plan prompt...">
+        <input type="text" id="research-prompt-{{ wi.id }}" name="prompt_text" value="{{ wi.title }}" placeholder="Read-only research or plan prompt...">
+        <button type="button" class="btn-voice-dictation" data-voice-target="#research-prompt-{{ wi.id }}" title="Dictate prompt with voice">&#127908;</button>
         <button type="submit" class="btn-small btn-secondary">&#9654; Run Read-Only</button>
       </form>
       {% endif %}

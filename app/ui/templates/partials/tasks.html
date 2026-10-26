@@ -5,7 +5,8 @@
 
 <form class="inline-form compact-form" method="post" action="/tasks" hx-post="/tasks" hx-target="#tasks-panel" hx-swap="innerHTML">
   <input type="hidden" name="project_id" value="{{ focused_project.id }}">
-  <input type="text" name="title" required placeholder="Quick task...">
+  <input type="text" id="task-title-input" name="title" required placeholder="Quick task...">
+  <button type="button" class="btn-voice-dictation" data-voice-target="#task-title-input" title="Dictate task with voice">&#127908;</button>
   <button type="submit" class="btn-small">+</button>
 </form>
 

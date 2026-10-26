@@ -622,6 +622,48 @@ def abort_worktree_sync(
     return RedirectResponse(url="/", status_code=303)
 
 
+@router.post("/{work_item_id}/resolve-conflict")
+async def resolve_worktree_conflict(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Resolve a conflicted file in the worktree ('ours' or 'theirs')."""
+    if "application/json" in request.headers.get("Content-Type", ""):
+        data = await request.json()
+    else:
+        form = await request.form()
+        data = dict(form)
+
+    file_path = str(data.get("file_path", "")).strip()
+    resolution = str(data.get("resolution", "")).strip().lower()
+
+    from app.services.worktrees import WorktreeService
+
+    wt_svc = WorktreeService(conn, settings)
+    result = wt_svc.resolve_worktree_file_conflict(
+        work_item_id,
+        file_path=file_path,
+        resolution=resolution,
+        actor=ActorType.HUMAN,
+    )
+
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        diff_data = wt_svc.get_worktree_diff(work_item_id)
+        ctx["diff_data"] = diff_data
+        ctx["wi"] = WorkItemService(conn).get_work_item(work_item_id)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_item_diff.html",
+            context=ctx,
+        )
+    if wants_json(request):
+        return JSONResponse(result)
+    return RedirectResponse(url="/", status_code=303)
+
+
 @router.post("/{work_item_id}/pin-file")
 async def pin_file_to_work_item(
     work_item_id: int,
@@ -715,6 +757,7 @@ async def push_worktree_to_remote(
     return RedirectResponse(url="/", status_code=303)
 
 
+
 @router.post("/{work_item_id}/fetch-remote")
 def fetch_remote_for_work_item(
     work_item_id: int,
@@ -739,6 +782,7 @@ def fetch_remote_for_work_item(
     if wants_json(request):
         return JSONResponse(result)
     return RedirectResponse(url="/", status_code=303)
+
 
 
 

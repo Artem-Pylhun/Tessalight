@@ -85,22 +85,73 @@
   {% endif %}
 
   {% if diff_data.has_active_conflict %}
-  <div class="pr-conflict-alert" style="background: rgba(220, 53, 69, 0.1); border: 1px solid #dc3545; border-radius: 6px; padding: 0.75rem; margin-bottom: 0.75rem;">
-    <strong style="color: #ff6b6b;">&#9888; Merge Conflicts Detected With {{ diff_data.default_branch }}:</strong>
-    <p style="margin: 0.25rem 0;">The following files have conflict markers:</p>
-    <ul style="margin: 0.25rem 0 0.5rem 1.25rem;">
-      {% for cf in diff_data.conflicted_files %}
-      <li><code>{{ cf }}</code></li>
-      {% endfor %}
-    </ul>
-    <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem;">
-      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/continue" hx-post="/work-items/{{ diff_data.work_item_id }}/continue" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs">
-        <input type="hidden" name="prompt_text" value="Resolve merge conflicts with {{ diff_data.default_branch }} in files: {{ diff_data.conflicted_files | join(', ') }}. Remove conflict markers, preserve both features, ensure code builds and tests pass.">
-        <button type="submit" class="btn-small btn-accent">&#9889; Resolve Conflicts with Agent</button>
-      </form>
-      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/abort-sync" hx-post="/work-items/{{ diff_data.work_item_id }}/abort-sync" hx-target="#work-items-panel" hx-swap="innerHTML">
-        <button type="submit" class="btn-small reject">&#10005; Abort Sync</button>
-      </form>
+  <div class="pr-conflict-alert" style="background: rgba(220, 53, 69, 0.08); border: 1px solid #dc3545; border-radius: 8px; padding: 1rem; margin-bottom: 1rem;">
+    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem; flex-wrap: wrap; gap: 0.5rem;">
+      <strong style="color: #ff6b6b; font-size: 0.95rem;">&#9888; Active Merge Conflicts With {{ diff_data.default_branch }} ({{ diff_data.conflicted_files | length }} file(s))</strong>
+      <div style="display: flex; gap: 0.5rem;">
+        <form method="post" action="/work-items/{{ diff_data.work_item_id }}/continue" hx-post="/work-items/{{ diff_data.work_item_id }}/continue" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs">
+          <input type="hidden" name="prompt_text" value="Resolve merge conflicts with {{ diff_data.default_branch }} in files: {{ diff_data.conflicted_files | join(', ') }}. Remove conflict markers, preserve both features, ensure code builds and tests pass.">
+          <button type="submit" class="btn-small btn-accent" title="Let the coding agent analyze and resolve the conflicted files automatically">&#9889; Ask Agent to Resolve Conflicts</button>
+        </form>
+        <form method="post" action="/work-items/{{ diff_data.work_item_id }}/abort-sync" hx-post="/work-items/{{ diff_data.work_item_id }}/abort-sync" hx-target="#work-items-panel" hx-swap="innerHTML">
+          <button type="submit" class="btn-small reject" title="Cancel in-progress merge and restore worktree">&#10005; Abort Sync</button>
+        </form>
+      </div>
+    </div>
+
+    <p style="margin: 0.25rem 0 0.75rem 0; font-size: 0.85rem;" class="muted">
+      Select <strong>Keep Worktree (Ours)</strong> to preserve your branch changes, or <strong>Keep Main (Theirs)</strong> to accept incoming changes from {{ diff_data.default_branch }}:
+    </p>
+
+    <div class="conflict-file-cards" style="display: flex; flex-direction: column; gap: 0.75rem;">
+      {% if diff_data.conflicts and diff_data.conflicts.conflicted_files %}
+        {% for cfile in diff_data.conflicts.conflicted_files %}
+        <div class="conflict-file-card" style="background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; padding: 0.75rem;">
+          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem;">
+            <div style="display: flex; align-items: center; gap: 0.5rem;">
+              <code style="font-weight: bold; color: #f8f9fa;">{{ cfile.path }}</code>
+              <span class="tag tag-conflict" style="font-size: 0.75rem;">{{ cfile.conflict_count }} conflict block(s)</span>
+            </div>
+            <div style="display: flex; gap: 0.4rem;">
+              <form method="post" action="/work-items/{{ diff_data.work_item_id }}/resolve-conflict" hx-post="/work-items/{{ diff_data.work_item_id }}/resolve-conflict" hx-target="#pr-drawer-body-{{ diff_data.work_item_id }}" hx-swap="innerHTML">
+                <input type="hidden" name="file_path" value="{{ cfile.path }}">
+                <input type="hidden" name="resolution" value="ours">
+                <button type="submit" class="btn-small btn-secondary" title="Keep feature branch version (checkout --ours)" style="font-size: 0.8rem;">&#128190; Keep Worktree (Ours)</button>
+              </form>
+              <form method="post" action="/work-items/{{ diff_data.work_item_id }}/resolve-conflict" hx-post="/work-items/{{ diff_data.work_item_id }}/resolve-conflict" hx-target="#pr-drawer-body-{{ diff_data.work_item_id }}" hx-swap="innerHTML">
+                <input type="hidden" name="file_path" value="{{ cfile.path }}">
+                <input type="hidden" name="resolution" value="theirs">
+                <button type="submit" class="btn-small btn-secondary" title="Accept {{ diff_data.default_branch }} version (checkout --theirs)" style="font-size: 0.8rem;">&#128260; Keep Main (Theirs)</button>
+              </form>
+            </div>
+          </div>
+          {% if cfile.preview %}
+          <details style="margin-top: 0.25rem;">
+            <summary style="cursor: pointer; font-size: 0.8rem; color: #888; user-select: none;">Show Conflict Markers &amp; Diff Preview</summary>
+            <pre class="conflict-preview" style="margin-top: 0.35rem; max-height: 250px; overflow-y: auto; font-size: 0.8rem; background: #0d1117; padding: 0.5rem; border-radius: 4px; border: 1px solid #30363d; white-space: pre-wrap;">{{ cfile.preview }}</pre>
+          </details>
+          {% endif %}
+        </div>
+        {% endfor %}
+      {% else %}
+        {% for cf in diff_data.conflicted_files %}
+        <div class="conflict-file-card" style="display: flex; align-items: center; justify-content: space-between; padding: 0.5rem; background: rgba(0,0,0,0.2); border-radius: 4px;">
+          <code>{{ cf }}</code>
+          <div style="display: flex; gap: 0.4rem;">
+            <form method="post" action="/work-items/{{ diff_data.work_item_id }}/resolve-conflict" hx-post="/work-items/{{ diff_data.work_item_id }}/resolve-conflict" hx-target="#pr-drawer-body-{{ diff_data.work_item_id }}" hx-swap="innerHTML">
+              <input type="hidden" name="file_path" value="{{ cf }}">
+              <input type="hidden" name="resolution" value="ours">
+              <button type="submit" class="btn-small btn-secondary" style="font-size: 0.8rem;">Keep Ours</button>
+            </form>
+            <form method="post" action="/work-items/{{ diff_data.work_item_id }}/resolve-conflict" hx-post="/work-items/{{ diff_data.work_item_id }}/resolve-conflict" hx-target="#pr-drawer-body-{{ diff_data.work_item_id }}" hx-swap="innerHTML">
+              <input type="hidden" name="file_path" value="{{ cf }}">
+              <input type="hidden" name="resolution" value="theirs">
+              <button type="submit" class="btn-small btn-secondary" style="font-size: 0.8rem;">Keep Theirs</button>
+            </form>
+          </div>
+        </div>
+        {% endfor %}
+      {% endif %}
     </div>
   </div>
   {% endif %}

@@ -19,6 +19,20 @@
       </span>
     </div>
 
+    {% if projects %}
+    <nav class="project-tabs-strip" aria-label="Project Workspaces">
+      {% for p in projects %}
+      <form class="project-tab-form" method="post" action="/projects/{{ p.id }}/focus" hx-post="/projects/{{ p.id }}/focus" hx-target="#app-root" hx-swap="innerHTML">
+        <button type="submit" class="project-tab {% if focused_project and focused_project.id == p.id %}project-tab-active{% endif %}" title="{{ p.repo_path }}">
+          <span class="tab-dot {% if focused_project and focused_project.id == p.id %}tab-dot-active{% endif %}"></span>
+          <span class="tab-name">{{ p.name }}</span>
+          {% if p.alias %}<span class="muted" style="font-size: 0.72rem;">({{ p.alias }})</span>{% endif %}
+        </button>
+      </form>
+      {% endfor %}
+    </nav>
+    {% endif %}
+
     <div class="topbar-actions">
       {% if focused_project %}
       <div class="focus-badge">
@@ -50,5 +64,7 @@
 
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
   <script src="/static/htmx-lite.js"></script>
+  <script src="/static/voice-input.js"></script>
+  <script src="/static/sse-stream.js"></script>
 </body>
 </html>

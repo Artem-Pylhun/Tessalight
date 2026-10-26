@@ -1267,3 +1267,140 @@ button.is-loading {
   padding: 0.6rem;
   text-align: center;
 }
+
+/* Voice Dictation */
+.btn-voice-dictation {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.35rem 0.6rem;
+  background: var(--subcard, #1e293b);
+  border: 1px solid var(--border, #334155);
+  border-radius: var(--radius-sm, 6px);
+  color: var(--muted, #94a3b8);
+  font-size: 0.8rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  user-select: none;
+}
+
+.btn-voice-dictation:hover {
+  background: var(--card, #0f172a);
+  color: var(--text, #f8f9fa);
+  border-color: var(--accent, #38bdf8);
+}
+
+.btn-voice-dictation.voice-listening {
+  background: rgba(239, 68, 68, 0.15) !important;
+  border-color: #ef4444 !important;
+  color: #f87171 !important;
+  animation: voice-pulse 1.2s infinite ease-in-out;
+}
+
+@keyframes voice-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4); }
+  70% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+}
+
+/* Multi-Project Workspace Tabs */
+.project-tabs-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  overflow-x: auto;
+  max-width: 55vw;
+  scrollbar-width: none;
+  padding: 0.1rem 0;
+}
+
+.project-tabs-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.project-tab-form {
+  margin: 0;
+  display: inline-flex;
+}
+
+.project-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.35rem 0.75rem;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: 20px;
+  color: var(--muted, #94a3b8);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.18s ease;
+}
+
+.project-tab:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text, #f8f9fa);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.project-tab.project-tab-active {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #38bdf8;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.15);
+}
+
+.tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #64748b;
+  display: inline-block;
+  transition: all 0.2s ease;
+}
+
+.tab-dot.tab-dot-active {
+  background: #38bdf8;
+  box-shadow: 0 0 6px #38bdf8;
+}
+
+/* Live SSE Streaming Terminal */
+.live-stream-box {
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  padding: 0.65rem 0.85rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8rem;
+  color: #e6edf3;
+  line-height: 1.5;
+  max-height: 280px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin-top: 0.5rem;
+}
+
+.live-stream-box:empty::before {
+  content: "Waiting for agent output...";
+  color: #8b949e;
+  font-style: italic;
+}
+
+.stream-cursor {
+  display: inline-block;
+  width: 6px;
+  height: 14px;
+  background: #38bdf8;
+  vertical-align: middle;
+  margin-left: 2px;
+  animation: stream-blink 1s infinite;
+}
+
+@keyframes stream-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+

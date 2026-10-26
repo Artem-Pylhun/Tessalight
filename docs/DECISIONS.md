@@ -307,3 +307,28 @@ project setup are ready.
 - Tessella can run silently in the background and summon instantly with `Ctrl+Alt+T` or `tessella open`.
 - Architecture remains strictly local-first, cost-free, and safe by default with zero new external dependencies.
 
+## 2026-10-27 — Visual 3-Way Conflict Resolver, Local Voice Dictation, Real-Time SSE Streaming & Workspace Tabs
+
+**Context:** Users juggling real-world development workflows need interactive resolution for Git merge conflicts, hands-free voice input, live visibility into agent execution without polling, and instant tabbed switching between multiple active projects.
+
+**Decisions:**
+- **Visual 3-Way Conflict Resolver (`app/services/worktrees.py`, `app/api/routes_work_items.py`, `partials/work_item_diff.html`)**:
+  - Implemented `inspect_worktree_conflicts` to parse unmerged files (`git diff --diff-filter=U`) and extract conflict hunks (`<<<<<<< HEAD` vs `>>>>>>>`).
+  - Added `resolve_worktree_file_conflict`: allows 1-click checkout of `ours` (worktree version) or `theirs` (incoming main version), stages the resolution, and automatically commits when all conflicts are resolved.
+  - Added `POST /work-items/{id}/resolve-conflict` and updated the PR review drawer with conflict diff previews, 1-click resolve buttons, and a 1-click **"⚡ Ask Agent to Resolve Conflicts"** button.
+- **Local Browser-Native Voice Dictation (`app/ui/static/voice-input.js`)**:
+  - Implemented voice-to-text dictation using the standard HTML5 `window.SpeechRecognition` / `window.webkitSpeechRecognition` with zero cloud API keys and zero cost.
+  - Added 🎙️ dictation buttons to task quick-create, new work item input, and the coding turn prompt bar with live pulsing recording state.
+- **Real-Time Agent Output Streaming via SSE (`app/ui/static/sse-stream.js`)**:
+  - Connected the client to the `/runs/{id}/stream` Server-Sent Events endpoint.
+  - Live streams agent thoughts, tool invocations, and terminal outputs directly into the thoughts drawer in real time with auto-scrolling terminal logs, triggering immediate panel refresh upon run completion.
+- **Multi-Project Workspace Switcher & Tabs (`app/ui/templates/base.html`, `styles.css`)**:
+  - Added a horizontal project tabs navigation strip in the topbar header displaying all registered workspaces.
+  - Highlights the currently active project and enables 1-click instant switching via HTMX with zero page reload.
+
+**Consequences:**
+- Conflict resolution is fully visual, safe, and transparent directly in the PR review drawer.
+- Tasks and coding instructions can be dictated hands-free with zero cloud dependencies.
+- Multi-project management is seamless with persistent active project state.
+
+

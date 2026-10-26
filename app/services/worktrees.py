@@ -460,6 +460,7 @@ class WorktreeService:
             "remote_behind": remote_behind,
             "detected_test_command": detected_test_command,
             "last_test_result": last_test_result,
+            "conflicts": self.inspect_worktree_conflicts(item.id),
         }
 
     def run_worktree_tests(
@@ -689,6 +690,127 @@ class WorktreeService:
         return {
             "success": abort_res.returncode == 0,
             "message": "Merge sync aborted." if abort_res.returncode == 0 else abort_res.stderr.strip(),
+        }
+
+    def inspect_worktree_conflicts(self, work_item_id: int) -> dict[str, Any]:
+        """Detect and parse merge conflicts inside the isolated worktree for visual resolution."""
+        item = self._work_items.get_work_item(work_item_id)
+        if not item.worktree_path:
+            return {"in_conflict": False, "conflicted_files": [], "count": 0}
+
+        wt_path = Path(item.worktree_path).resolve()
+        if not wt_path.exists():
+            return {"in_conflict": False, "conflicted_files": [], "count": 0}
+
+        diff_res = run_git(wt_path, ["diff", "--name-only", "--diff-filter=U"])
+        if diff_res.returncode != 0 or not diff_res.stdout.strip():
+            return {"in_conflict": False, "conflicted_files": [], "count": 0}
+
+        file_names = [f.strip() for f in diff_res.stdout.splitlines() if f.strip()]
+        details: list[dict[str, Any]] = []
+
+        for rel_file in file_names:
+            file_path = (wt_path / rel_file).resolve()
+            content = ""
+            conflict_count = 0
+            if file_path.exists() and file_path.is_file() and file_path.is_relative_to(wt_path):
+                try:
+                    content = file_path.read_text(encoding="utf-8", errors="replace")
+                    conflict_count = content.count("<<<<<<<")
+                except Exception:
+                    pass
+
+            c_diff = run_git(wt_path, ["diff", "--", rel_file])
+            preview = (
+                c_diff.stdout.strip()
+                if c_diff.returncode == 0 and c_diff.stdout.strip()
+                else content[:2000]
+            )
+
+            details.append(
+                {
+                    "path": rel_file,
+                    "conflict_count": conflict_count or 1,
+                    "preview": preview[:5000],
+                }
+            )
+
+        return {
+            "in_conflict": True,
+            "conflicted_files": details,
+            "count": len(details),
+        }
+
+    def resolve_worktree_file_conflict(
+        self,
+        work_item_id: int,
+        file_path: str,
+        resolution: str,
+        *,
+        actor: ActorType | str = ActorType.HUMAN,
+    ) -> dict[str, Any]:
+        """Resolve a conflicted file in the worktree: 'ours' (worktree) or 'theirs' (main)."""
+        resolved_actor = ActorType(str(actor))
+        if resolved_actor != ActorType.HUMAN:
+            raise SecurityViolationError("Only a human actor may resolve merge conflicts.")
+
+        item = self._work_items.get_work_item(work_item_id)
+        if not item.worktree_path:
+            raise ValidationError(f"Work item {work_item_id} has no allocated worktree.")
+
+        wt_path = Path(item.worktree_path).resolve()
+        if not wt_path.exists():
+            raise ValidationError(f"Worktree path does not exist on disk: {wt_path}")
+
+        clean_file = file_path.strip().replace("\\", "/")
+        target = (wt_path / clean_file).resolve()
+        if not target.is_relative_to(wt_path):
+            raise ValidationError("Target file path escapes worktree boundary.")
+
+        mode = resolution.strip().lower()
+        if mode not in ("ours", "theirs"):
+            raise ValidationError(f"Invalid resolution {mode!r}; must be 'ours' or 'theirs'.")
+
+        checkout_flag = f"--{mode}"
+        co_res = run_git(wt_path, ["checkout", checkout_flag, "--", clean_file])
+        if co_res.returncode != 0:
+            raise ConflictError(
+                f"Failed to checkout {mode} version: {co_res.stderr.strip() or co_res.stdout.strip()}"
+            )
+
+        add_res = run_git(wt_path, ["add", "--", clean_file])
+        if add_res.returncode != 0:
+            raise ConflictError(f"Failed to stage resolved file: {add_res.stderr.strip()}")
+
+        # Check remaining conflicts
+        rem = run_git(wt_path, ["diff", "--name-only", "--diff-filter=U"])
+        remaining_files = [f.strip() for f in rem.stdout.splitlines() if f.strip()]
+
+        committed = False
+        if not remaining_files:
+            project = self._projects.get_project(item.project_id)
+            default_branch = project.default_branch
+            c_msg = f"Resolve merge conflicts with {default_branch}"
+            commit_res = run_git(
+                wt_path,
+                [
+                    "-c", "user.name=Tessella",
+                    "-c", "user.email=tessella@local",
+                    "commit", "-m", c_msg,
+                ],
+                allow_human_merge=True,
+            )
+            committed = commit_res.returncode == 0
+
+        return {
+            "success": True,
+            "resolved_file": clean_file,
+            "resolution": mode,
+            "remaining_conflicts": remaining_files,
+            "all_resolved": len(remaining_files) == 0,
+            "committed": committed,
+            "message": f"Resolved {clean_file} using {mode}."
+            + (" All conflicts resolved and committed!" if committed else ""),
         }
 
     def merge_and_cleanup_worktree(
