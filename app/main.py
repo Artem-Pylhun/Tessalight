@@ -16,6 +16,7 @@ from app.api import (
     routes_handoffs,
     routes_projects,
     routes_runs,
+    routes_tasks,
     routes_work_items,
 )
 from app.api.deps import build_dashboard_context, get_db, get_settings, templates
@@ -187,5 +188,6 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = False) 
     app.include_router(routes_runs.router)
     app.include_router(routes_approvals.router)
     app.include_router(routes_handoffs.router)
+    app.include_router(routes_tasks.router)
 
     return app

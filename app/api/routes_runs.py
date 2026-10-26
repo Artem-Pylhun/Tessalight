@@ -12,6 +12,8 @@ import sqlite3
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 
+from app.agents.antigravity import AntigravityAgentAdapter
+from app.agents.base import CodingAgentAdapter
 from app.agents.hermes import HermesAgentAdapter
 from app.agents.noop import NoopAgentAdapter
 from app.api.deps import (
@@ -35,8 +37,18 @@ def build_adapter_for_run(
     adapter_name: str,
     settings: Settings,
     run_id: int,
-) -> HermesAgentAdapter | NoopAgentAdapter:
-    if adapter_name.strip().lower() == "hermes":
+) -> CodingAgentAdapter:
+    clean = adapter_name.strip().lower()
+    if clean in ("antigravity", "agy"):
+        return AntigravityAgentAdapter(
+            binary_path=settings.agy_bin,
+            model_name=settings.llm_model,
+            effort=settings.agy_effort,
+            vault_root=settings.vault_root,
+            db_path=settings.db_path,
+            run_id=run_id,
+        )
+    if clean == "hermes":
         return HermesAgentAdapter(
             binary_path=settings.hermes_bin,
             model_name=settings.llm_model,

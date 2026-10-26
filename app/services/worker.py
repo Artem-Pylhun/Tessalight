@@ -10,6 +10,7 @@ import threading
 import time
 from typing import Any
 
+from app.agents.antigravity import AntigravityAgentAdapter
 from app.agents.base import CodingAgentAdapter
 from app.agents.hermes import HermesAgentAdapter
 from app.agents.noop import NoopAgentAdapter
@@ -40,7 +41,17 @@ class RunWorker:
         self._lock = threading.Lock()
 
     def default_adapter_factory(self, adapter_name: str, run_id: int) -> CodingAgentAdapter:
-        if adapter_name.lower() == "hermes":
+        clean = adapter_name.strip().lower()
+        if clean in ("antigravity", "agy"):
+            return AntigravityAgentAdapter(
+                binary_path=self._settings.agy_bin,
+                model_name=self._settings.llm_model,
+                effort=self._settings.agy_effort,
+                vault_root=self._settings.vault_root,
+                db_path=self._settings.db_path,
+                run_id=run_id,
+            )
+        if clean == "hermes":
             return HermesAgentAdapter(
                 binary_path=self._settings.hermes_bin,
                 model_name=self._settings.llm_model,

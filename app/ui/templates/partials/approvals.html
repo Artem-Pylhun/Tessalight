@@ -1,28 +1,38 @@
-<h2>Approval Queue</h2>
+<div class="section-header">
+  <div>
+    <h2>Approval Queue</h2>
+    <span class="section-sub">Human gate before tasks, plans, or Obsidian notes are written</span>
+  </div>
+  <span class="count-pill {% if pending_approvals_count %}pill-warn{% endif %}">{{ approvals | length }}</span>
+</div>
+
 <ul class="item-list">
   {% for ap in approvals %}
-  <li class="item-row approval-card" id="approval-{{ ap.id }}">
+  <li class="approval-card status-card-{{ ap.status | lower }}" id="approval-{{ ap.id }}">
     <div class="approval-header">
-      <strong>#{{ ap.id }} {{ ap.proposal_type }}</strong>
-      <span class="tag tag-{{ ap.status|lower }}">{{ ap.status }}</span>
+      <div class="approval-title-group">
+        <span class="wi-id">#{{ ap.id }}</span>
+        <strong>{{ ap.proposal_type }}</strong>
+        <span class="tag tag-{{ ap.status|lower }}">{{ ap.status }}</span>
+      </div>
       {% if ap.has_drift %}
-      <span class="tag tag-conflict" style="background: #8b0000; color: #fff; font-weight: bold;">
-        ⚠ Conflict: {{ ap.drift_warning }}
+      <span class="tag tag-conflict">
+        &#9888; Conflict: {{ ap.drift_warning }}
       </span>
       {% endif %}
     </div>
 
     {# Plan Breakdown Preview #}
     {% if ap.proposal_type == 'propose_plan' %}
-    <div class="plan-preview" style="margin: 0.5rem 0; padding: 0.5rem; background: #161616; border: 1px solid #333; border-radius: 4px;">
-      <div style="font-weight: 600; margin-bottom: 0.25rem;">Plan: {{ ap.payload.title or 'Implementation Plan' }}</div>
+    <div class="plan-preview">
+      <div class="plan-title">Plan: {{ ap.payload.title or 'Implementation Plan' }}</div>
       {% if ap.payload.description %}
-      <div class="muted" style="font-size: 0.85rem; margin-bottom: 0.5rem;">{{ ap.payload.description }}</div>
+      <div class="muted plan-desc">{{ ap.payload.description }}</div>
       {% endif %}
       {% if ap.payload.steps %}
-      <ol class="plan-steps" style="margin-left: 1.2rem; font-size: 0.9rem;">
+      <ol class="plan-steps">
         {% for step in ap.payload.steps %}
-        <li style="margin-bottom: 0.2rem;">
+        <li>
           {% if step is string %}
             <span>{{ step }}</span>
           {% else %}
@@ -40,7 +50,7 @@
 
     {# Task / Work Item Preview #}
     {% if ap.proposal_type in ('create_task', 'create_work_item') %}
-    <div class="task-preview" style="margin: 0.3rem 0; font-size: 0.92rem;">
+    <div class="task-preview">
       <strong>{{ ap.payload.title }}</strong>
       {% if ap.payload.description %}
       <span class="muted">— {{ ap.payload.description }}</span>
@@ -53,42 +63,42 @@
 
     {# Obsidian Note Diff Preview #}
     {% if ap.diff %}
-    <details class="diff-container" style="margin: 0.5rem 0;" open>
-      <summary style="cursor: pointer; font-size: 0.85rem; color: #aaa;">
+    <details class="diff-container" open>
+      <summary>
         Diff preview: <code>{{ ap.payload.rel_path }}</code>
       </summary>
-      <pre class="diff-view" style="margin-top: 0.25rem; padding: 0.5rem; background: #0d0d0d; border: 1px solid #2a2a2a; border-radius: 4px; font-family: monospace; font-size: 0.82rem; white-space: pre-wrap; overflow-x: auto;">{{ ap.diff }}</pre>
+      <div class="diff-view">{% for line in ap.diff.splitlines() %}<div class="diff-line {% if line.startswith('+++') or line.startswith('---') %}diff-meta{% elif line.startswith('+') %}diff-add{% elif line.startswith('-') %}diff-del{% elif line.startswith('@@') %}diff-hunk{% endif %}">{{ line }}</div>{% endfor %}</div>
     </details>
     {% endif %}
 
     {% if ap.proposal_type not in ('propose_plan', 'create_task', 'create_work_item') and not ap.diff %}
-    <div class="meta" style="margin: 0.25rem 0;"><code>{{ ap.payload_json }}</code></div>
+    <div class="meta"><code>{{ ap.payload_json }}</code></div>
     {% endif %}
 
     {% if ap.status == 'PENDING' %}
-    <div class="approval-actions-box" style="margin-top: 0.5rem;">
+    <div class="approval-actions-box">
       {% if ap.proposal_type in ('write_obsidian_note', 'append_obsidian_note') %}
-      <details style="margin-bottom: 0.5rem;">
-        <summary style="cursor: pointer; font-size: 0.82rem; color: #888;">Edit proposal content before approving</summary>
-        <div style="margin-top: 0.3rem;">
-          <textarea name="edited_content" form="approve-form-{{ ap.id }}" rows="5" style="width: 100%; box-sizing: border-box; background: #1a1a1a; color: #ddd; border: 1px solid #444; border-radius: 4px; padding: 0.4rem; font-family: monospace; font-size: 0.85rem;">{{ ap.payload.content if ap.payload.content is defined else '' }}</textarea>
+      <details class="edit-drawer">
+        <summary>&#9998; Edit proposal content before approving</summary>
+        <div class="edit-textarea-wrap">
+          <textarea name="edited_content" form="approve-form-{{ ap.id }}" rows="6">{{ ap.payload.content if ap.payload.content is defined else '' }}</textarea>
         </div>
       </details>
       {% endif %}
 
-      <div class="actions" style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
-        <form id="approve-form-{{ ap.id }}" method="post" action="/approvals/{{ ap.id }}/approve" hx-post="/approvals/{{ ap.id }}/approve" hx-target="#approvals-panel" hx-swap="innerHTML" style="display: flex; gap: 0.4rem; align-items: center;">
-          <input type="text" name="reviewer_note" placeholder="Reviewer note (optional)" style="background: #1a1a1a; color: #ddd; border: 1px solid #444; border-radius: 4px; padding: 0.2rem 0.4rem; font-size: 0.85rem;" />
-          <button type="submit" class="btn-small approve">Approve</button>
+      <div class="actions approval-btn-row">
+        <form id="approve-form-{{ ap.id }}" method="post" action="/approvals/{{ ap.id }}/approve" hx-post="/approvals/{{ ap.id }}/approve" hx-target="#approvals-panel" hx-swap="innerHTML" data-refresh-panels="tasks,work-items,briefing" class="approve-inline-form">
+          <input type="text" name="reviewer_note" placeholder="Reviewer note (optional)" />
+          <button type="submit" class="btn-small approve">&#10003; Approve</button>
         </form>
         <form method="post" action="/approvals/{{ ap.id }}/reject" hx-post="/approvals/{{ ap.id }}/reject" hx-target="#approvals-panel" hx-swap="innerHTML">
-          <button type="submit" class="btn-small reject">Reject</button>
+          <button type="submit" class="btn-small reject">&#10005; Reject</button>
         </form>
       </div>
     </div>
     {% endif %}
   </li>
   {% else %}
-  <li class="muted">No proposals in queue.</li>
+  <li class="empty-hint">No proposals in queue.</li>
   {% endfor %}
 </ul>

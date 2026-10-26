@@ -3,29 +3,52 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tessella Project Companion</title>
+  <title>Tessella — Project Companion</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <h1>Tessella</h1>
-      <span class="subtitle">Local-First Project Companion (127.0.0.1)</span>
+      <div class="brand-logo" aria-hidden="true">&#9670;</div>
+      <div class="brand-text">
+        <h1>Tessella</h1>
+        <span class="subtitle">Project Companion</span>
+      </div>
+      <span class="loopback-pill" title="Bound strictly to 127.0.0.1 loopback">
+        <span class="dot-live"></span> 127.0.0.1
+      </span>
     </div>
-    {% if focused_project %}
-    <div class="focus-badge">
-      Focused: <strong>{{ focused_project.name }}</strong>
-      <code>({{ focused_project.default_branch }})</code>
+
+    <div class="topbar-actions">
+      {% if focused_project %}
+      <div class="focus-badge">
+        <span class="focus-label">Workspace</span>
+        <strong>{{ focused_project.name }}</strong>
+        <code class="branch-chip">{{ focused_project.default_branch }}</code>
+      </div>
+
+      <form class="adapter-switcher" method="post" action="/projects/{{ focused_project.id }}/adapter" hx-post="/projects/{{ focused_project.id }}/adapter" hx-target="#projects-panel" hx-swap="innerHTML" data-refresh-panels="runs,work-items">
+        <label class="switcher-label" for="top-adapter-select">Agent</label>
+        <select id="top-adapter-select" name="preferred_adapter" data-autosubmit="true">
+          <option value="antigravity" {% if focused_project.preferred_adapter == 'antigravity' %}selected{% endif %}>Antigravity (agy)</option>
+          <option value="hermes" {% if focused_project.preferred_adapter == 'hermes' %}selected{% endif %}>Hermes CLI</option>
+          <option value="noop" {% if focused_project.preferred_adapter == 'noop' %}selected{% endif %}>Noop (Test)</option>
+        </select>
+        <noscript><button type="submit" class="btn-small">Save</button></noscript>
+      </form>
+      {% else %}
+      <div class="focus-badge muted">No project focused</div>
+      {% endif %}
+
+      <a href="/" class="btn-ghost" title="Reload workspace">&#8635; Refresh</a>
     </div>
-    {% else %}
-    <div class="focus-badge muted">No project focused</div>
-    {% endif %}
   </header>
 
   <main id="app-root" class="container">
     {% block content %}{% endblock %}
   </main>
 
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
   <script src="/static/htmx-lite.js"></script>
 </body>
 </html>

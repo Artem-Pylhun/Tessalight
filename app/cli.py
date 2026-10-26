@@ -49,6 +49,16 @@ def build_parser() -> argparse.ArgumentParser:
     proj_focus = proj_sub.add_parser("focus", help="Set the current-focus project")
     proj_focus.add_argument("identifier", help="Project ID, slug, alias, or name")
 
+    proj_update = proj_sub.add_parser("update", help="Update project adapter or configuration")
+    proj_update.add_argument("identifier", help="Project ID, slug, alias, or name")
+    proj_update.add_argument("--adapter", default=None, dest="preferred_adapter", help="Preferred adapter (antigravity, hermes, noop)")
+    proj_update.add_argument("--obsidian", default=None, dest="obsidian_path", help="Obsidian folder inside $VAULT_ROOT")
+    proj_update.add_argument("--branch", default=None, dest="default_branch", help="Default Git branch")
+    proj_update.add_argument("--test-cmd", default=None, dest="test_command", help="Project test command")
+
+    proj_seed = proj_sub.add_parser("seed-obsidian", help="Queue repository docs and guidelines into Obsidian approval queue")
+    proj_seed.add_argument("--project", default=None, help="Project identifier (defaults to focused project)")
+
     proj_export = proj_sub.add_parser("export", help="Export portable project manifest")
     proj_export.add_argument("--output", "-o", default=None, help="Output JSON file path (defaults to stdout)")
 
@@ -88,6 +98,13 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser = sub.add_parser("serve", help="Run localhost FastAPI + HTMX dashboard")
     serve_parser.add_argument("--host", default="127.0.0.1", help="Loopback bind host (127.0.0.1 or localhost)")
     serve_parser.add_argument("--port", type=int, default=8780, help="Localhost TCP port (default: 8780)")
+    serve_parser.add_argument("--app", "--desktop", dest="desktop_app", action="store_true", help="Open in standalone chromeless desktop window")
+
+    # app / desktop standalone window
+    for desktop_cmd in ("app", "desktop"):
+        app_parser = sub.add_parser(desktop_cmd, help="Launch Tessella as a standalone local desktop app window")
+        app_parser.add_argument("--host", default="127.0.0.1", help="Loopback bind host (127.0.0.1 or localhost)")
+        app_parser.add_argument("--port", type=int, default=8780, help="Localhost TCP port (default: 8780)")
 
     return parser
 
@@ -184,6 +201,17 @@ def _cmd_doctor(settings: Settings) -> int:
     else:
         print("[INFO] VAULT_ROOT not set")
 
+    import shutil
+
+    from app.desktop import find_app_mode_browser
+
+    agy_found = shutil.which(settings.agy_bin)
+    print(f"[{'OK' if agy_found else 'INFO'}] Antigravity CLI ({settings.agy_bin}): {agy_found or 'not found on PATH'}")
+    hermes_found = shutil.which(settings.hermes_bin)
+    print(f"[{'OK' if hermes_found else 'INFO'}] Hermes CLI ({settings.hermes_bin}): {hermes_found or 'not found on PATH'}")
+    desktop_bin = find_app_mode_browser()
+    print(f"[{'OK' if desktop_bin else 'INFO'}] Desktop App Window host: {desktop_bin or 'browser fallback'}")
+
     return 0 if ok else 1
 
 
@@ -208,7 +236,7 @@ def main(
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     try:
-        if args.command == "serve":
+        if args.command in ("serve", "app", "desktop"):
             from dataclasses import replace
 
             validate_loopback_host(args.host)
@@ -217,6 +245,11 @@ def main(
                 if settings is not None
                 else Settings.from_env(host=args.host, port=args.port)
             )
+            if args.command in ("app", "desktop") or getattr(args, "desktop_app", False):
+                from app.desktop import launch_desktop_app
+
+                return launch_desktop_app(cfg)
+
             import uvicorn
 
             from app.main import create_app
@@ -272,6 +305,26 @@ def main(
                 if args.project_cmd == "focus":
                     focused = proj_svc.focus_project(args.identifier)
                     print(f"Focused project [{focused.id}] {focused.name}")
+                    return 0
+
+                if args.project_cmd == "update":
+                    updated = proj_svc.update_project(
+                        args.identifier,
+                        preferred_adapter=args.preferred_adapter,
+                        obsidian_path=args.obsidian_path,
+                        default_branch=args.default_branch,
+                        test_command=args.test_command,
+                    )
+                    print(
+                        f"Updated project [{updated.id}] {updated.name} "
+                        f"(adapter={updated.preferred_adapter}, branch={updated.default_branch})"
+                    )
+                    return 0
+
+                if args.project_cmd == "seed-obsidian":
+                    target_id = _resolve_target_project_id(proj_svc, args.project)
+                    created = proj_svc.seed_obsidian_docs_proposals(target_id)
+                    print(f"Queued {len(created)} Obsidian documentation proposals for human approval: {created}")
                     return 0
 
                 if args.project_cmd == "export":

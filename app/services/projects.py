@@ -13,6 +13,16 @@ from app.services import ConflictError, NotFoundError, SecurityViolationError, V
 
 _SAFE_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 _SAFE_ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+SUPPORTED_ADAPTERS = frozenset({"noop", "hermes", "antigravity"})
+
+
+def normalize_adapter_name(raw_adapter: str | None) -> str:
+    cleaned = (raw_adapter or "").strip().lower()
+    if not cleaned:
+        return "noop"
+    if cleaned == "agy":
+        return "antigravity"
+    return cleaned
 
 
 class ProjectService:
@@ -82,7 +92,7 @@ class ProjectService:
                 alias=clean_alias,
                 repo_path=clean_repo_path,
                 obsidian_path=clean_obs_path,
-                preferred_adapter=preferred_adapter.strip() or "noop",
+                preferred_adapter=normalize_adapter_name(preferred_adapter),
                 default_branch=clean_branch,
                 test_command=test_command.strip(),
                 is_focused=should_focus,
@@ -111,8 +121,155 @@ class ProjectService:
             raise NotFoundError(f"Project not found: {identifier!r}")
         return focused
 
+    def update_project(
+        self,
+        identifier: str | int,
+        *,
+        preferred_adapter: str | None = None,
+        obsidian_path: str | None = None,
+        default_branch: str | None = None,
+        test_command: str | None = None,
+    ) -> Project:
+        project = self.get_project(identifier)
+
+        norm_adapter: str | None = None
+        if preferred_adapter is not None:
+            norm_adapter = normalize_adapter_name(preferred_adapter)
+            if norm_adapter not in SUPPORTED_ADAPTERS:
+                raise ValidationError(
+                    f"Unsupported adapter {preferred_adapter!r}; choose from {sorted(SUPPORTED_ADAPTERS)}."
+                )
+
+        clean_branch: str | None = None
+        if default_branch is not None:
+            clean_branch = default_branch.strip() or "main"
+            if not _SAFE_BRANCH_RE.match(clean_branch) or ".." in clean_branch:
+                raise ValidationError(f"Invalid default branch name: {clean_branch!r}")
+
+        clean_obs: str | None = None
+        if obsidian_path is not None:
+            clean_obs = obsidian_path.strip()
+            if clean_obs:
+                try:
+                    resolved_obs = self._settings.resolve_obsidian_folder(clean_obs)
+                except ConfigError as exc:
+                    raise ValidationError(str(exc)) from exc
+                if (
+                    resolved_obs is not None
+                    and self._settings.vault_root is not None
+                    and not resolved_obs.is_relative_to(self._settings.vault_root.resolve())
+                ):
+                    raise SecurityViolationError(
+                        "Project Obsidian folder escapes the configured VAULT_ROOT."
+                    )
+
+        clean_test = test_command.strip() if test_command is not None else None
+        updated = self._repo.update_preferences(
+            project.id,
+            preferred_adapter=norm_adapter,
+            obsidian_path=clean_obs,
+            default_branch=clean_branch,
+            test_command=clean_test,
+        )
+        if updated is None:
+            raise NotFoundError(f"Project not found: {identifier!r}")
+        return updated
+
     def resolve_project_repo(self, project: Project) -> Path:
         try:
             return self._settings.resolve_repo_path(project.repo_path)
         except ConfigError as exc:
             raise ValidationError(str(exc)) from exc
+
+    def seed_obsidian_docs_proposals(self, identifier: str | int) -> list[int]:
+        """Scan repository docs/guidelines and queue human-gated Obsidian note proposals."""
+        import hashlib
+
+        from app.models import ApprovalStatus, ProposalType
+        from app.services.approvals import ApprovalService
+        from app.services.obsidian import validate_relative_markdown_path
+
+        project = self.get_project(identifier)
+        if self._settings.vault_root is None:
+            raise ValidationError("VAULT_ROOT is not configured; cannot propose Obsidian notes.")
+        repo_dir = self.resolve_project_repo(project)
+        if not repo_dir.exists():
+            raise ValidationError(f"Repository path does not exist: {repo_dir}")
+
+        obs_prefix = project.obsidian_path.strip().strip("/\\").replace("\\", "/")
+        if not obs_prefix:
+            obs_prefix = f"Projects/{project.name}"
+
+        def _read_trunc(paths: list[Path], max_chars: int = 11_500) -> str:
+            parts: list[str] = []
+            for p in paths:
+                if p.exists() and p.is_file():
+                    parts.append(p.read_text(encoding="utf-8", errors="replace").strip())
+            combined = "\n\n---\n\n".join(s for s in parts if s)
+            if len(combined) > max_chars:
+                combined = combined[:max_chars].rstrip() + "\n\n*(Truncated for vault summary — see repo docs for full history.)*\n"
+            return combined
+
+        overview_body = _read_trunc(
+            [repo_dir / "README.md", repo_dir / "docs" / "PROJECT_BRIEF.md", repo_dir / "docs" / "ARCHITECTURE.md"]
+        )
+        guidelines_body = _read_trunc(
+            [repo_dir / "AGENTS.md", repo_dir / "docs" / "ROADMAP.md"]
+        )
+        decisions_path = repo_dir / "docs" / "DECISIONS.md"
+        decisions_body = ""
+        if decisions_path.exists():
+            raw_dec = decisions_path.read_text(encoding="utf-8", errors="replace").strip()
+            if len(raw_dec) > 11_500:
+                decisions_body = (
+                    "# Architectural Decisions (Recent)\n\n"
+                    + raw_dec[-11_000:].lstrip()
+                    + "\n"
+                )
+            else:
+                decisions_body = raw_dec
+
+        candidates = [
+            (f"{obs_prefix}/Overview.md", "overview", f"{project.name} — Overview & Architecture", overview_body),
+            (f"{obs_prefix}/Findings.md", "finding", f"{project.name} — Guidelines & Roadmap", guidelines_body),
+            (f"{obs_prefix}/Decisions.md", "decision", f"{project.name} — Architectural Decisions", decisions_body),
+        ]
+
+        approvals_svc = ApprovalService(
+            self._conn,
+            max_payload_bytes=self._settings.trace_payload_max_bytes,
+            vault_root=self._settings.vault_root,
+        )
+        existing_pending = {
+            ap.payload_json
+            for ap in approvals_svc.list_approvals(project.id, status=ApprovalStatus.PENDING)
+        }
+        vault_root = self._settings.vault_root.expanduser().resolve()
+        created_ids: list[int] = []
+
+        for rel_raw, note_type, title, body in candidates:
+            if not body.strip():
+                continue
+            clean_rel = validate_relative_markdown_path(rel_raw)
+            target_file = (vault_root / clean_rel).resolve()
+            expected_sha = (
+                hashlib.sha256(target_file.read_bytes()).hexdigest()
+                if target_file.exists() and target_file.is_file()
+                else ""
+            )
+            if any(f'"{clean_rel}"' in raw_p for raw_p in existing_pending):
+                continue
+            ap = approvals_svc.propose(
+                project_id=project.id,
+                proposal_type=ProposalType.WRITE_OBSIDIAN_NOTE,
+                payload={
+                    "rel_path": clean_rel,
+                    "content": body + ("\n" if not body.endswith("\n") else ""),
+                    "expected_sha256": expected_sha,
+                    "note_type": note_type,
+                    "title": title,
+                },
+            )
+            created_ids.append(ap.id)
+
+        return created_ids

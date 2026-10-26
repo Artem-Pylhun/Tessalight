@@ -332,12 +332,16 @@ def main() -> int:
     raw_vault = args.vault_root or os.environ.get("TESSELLA_VAULT_ROOT") or os.environ.get("VAULT_ROOT")
     vault_path = Path(raw_vault).expanduser().resolve() if raw_vault else None
 
+    def _env_int(name: str) -> int | None:
+        raw = os.environ.get(name, "").strip()
+        return int(raw) if raw else None
+
     server = create_companion_server(
         db_target=db_path,
         vault_root=vault_path,
-        default_project_id=args.project_id or (int(os.environ["TESSELLA_PROJECT_ID"]) if "TESSELLA_PROJECT_ID" in os.environ else None),
-        default_work_item_id=args.work_item_id or (int(os.environ["TESSELLA_WORK_ITEM_ID"]) if "TESSELLA_WORK_ITEM_ID" in os.environ else None),
-        default_run_id=args.run_id or (int(os.environ["TESSELLA_RUN_ID"]) if "TESSELLA_RUN_ID" in os.environ else None),
+        default_project_id=args.project_id if args.project_id is not None else _env_int("TESSELLA_PROJECT_ID"),
+        default_work_item_id=args.work_item_id if args.work_item_id is not None else _env_int("TESSELLA_WORK_ITEM_ID"),
+        default_run_id=args.run_id if args.run_id is not None else _env_int("TESSELLA_RUN_ID"),
     )
     server.run_stdio()
     return 0

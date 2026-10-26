@@ -116,3 +116,35 @@ class ProjectRepository:
                 (now, project_id),
             )
         return self.get_by_id(project_id)
+
+    def update_preferences(
+        self,
+        project_id: int,
+        *,
+        preferred_adapter: str | None = None,
+        obsidian_path: str | None = None,
+        default_branch: str | None = None,
+        test_command: str | None = None,
+    ) -> Project | None:
+        existing = self.get_by_id(project_id)
+        if existing is None:
+            return None
+        now = utc_now_iso()
+        new_adapter = preferred_adapter if preferred_adapter is not None else existing.preferred_adapter
+        new_obs = obsidian_path if obsidian_path is not None else existing.obsidian_path
+        new_branch = default_branch if default_branch is not None else existing.default_branch
+        new_test = test_command if test_command is not None else existing.test_command
+        with immediate_transaction(self._conn):
+            self._conn.execute(
+                """
+                UPDATE projects
+                SET preferred_adapter = ?,
+                    obsidian_path = ?,
+                    default_branch = ?,
+                    test_command = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (new_adapter, new_obs, new_branch, new_test, now, project_id),
+            )
+        return self.get_by_id(project_id)

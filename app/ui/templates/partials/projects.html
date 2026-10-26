@@ -1,33 +1,68 @@
-<h2>Projects</h2>
-<ul class="item-list">
+<div class="section-header">
+  <h2>Projects</h2>
+  <span class="count-pill">{{ projects | length }}</span>
+</div>
+
+<ul class="item-list project-list">
   {% for p in projects %}
-  <li class="item-row {% if p.is_focused %}focused{% endif %}">
-    <div>
-      <strong>{{ p.name }}</strong>
-      {% if p.alias %}<span class="tag">{{ p.alias }}</span>{% endif %}
+  <li class="item-row project-row {% if p.is_focused %}focused{% endif %}">
+    <div class="project-info">
+      <div class="project-title-line">
+        <strong>{{ p.name }}</strong>
+        {% if p.alias %}<span class="tag">{{ p.alias }}</span>{% endif %}
+        <span class="tag adapter-pill adapter-{{ p.preferred_adapter }}">{{ p.preferred_adapter }}</span>
+      </div>
       <div class="meta"><code>{{ p.repo_path }}</code></div>
+      {% if p.obsidian_path %}
+      <div class="meta">&#128214; <code>{{ p.obsidian_path }}</code></div>
+      {% endif %}
     </div>
-    {% if not p.is_focused %}
-    <form method="post" action="/projects/{{ p.id }}/focus">
-      <button type="submit" class="btn-small">Focus</button>
-    </form>
-    {% else %}
-    <span class="tag active">Active</span>
-    {% endif %}
+    <div class="project-actions">
+      {% if not p.is_focused %}
+      <form method="post" action="/projects/{{ p.id }}/focus">
+        <button type="submit" class="btn-small btn-secondary">Focus</button>
+      </form>
+      {% else %}
+      <span class="tag active">Focused</span>
+      {% endif %}
+    </div>
   </li>
   {% else %}
-  <li class="muted">No projects registered yet.</li>
+  <li class="empty-hint">No projects registered yet.</li>
   {% endfor %}
 </ul>
 
-<details class="form-drawer">
-  <summary>Register Project</summary>
+<details class="form-drawer" {% if not projects %}open{% endif %}>
+  <summary>+ Register Project</summary>
   <form method="post" action="/projects" hx-post="/projects" hx-target="#projects-panel" hx-swap="innerHTML">
-    <label>Name <input type="text" name="name" required placeholder="My App"></label>
-    <label>Alias <input type="text" name="alias" placeholder="myapp"></label>
-    <label>Repo Path <input type="text" name="repo_path" required placeholder="$CODE_ROOT/my-app"></label>
-    <label>Obsidian Folder <input type="text" name="obsidian_path" placeholder="Projects/MyApp"></label>
-    <label>Default Branch <input type="text" name="default_branch" value="main"></label>
-    <button type="submit">Add Project</button>
+    <label>Project Name
+      <input type="text" name="name" required placeholder="Tessella">
+    </label>
+    <label>CLI Alias
+      <input type="text" name="alias" placeholder="tessella">
+    </label>
+    <label>Repo Path
+      <input type="text" name="repo_path" required placeholder="$CODE_ROOT/Tessalight">
+    </label>
+    <label>Obsidian Vault Subfolder
+      <input type="text" name="obsidian_path" placeholder="Projects/Tessalight">
+    </label>
+    <div class="drawer-two-col">
+      <label>Default Branch
+        <input type="text" name="default_branch" value="main">
+      </label>
+      <label>Agent Adapter
+        <select name="preferred_adapter">
+          <option value="antigravity" selected>Antigravity (agy)</option>
+          <option value="hermes">Hermes CLI</option>
+          <option value="noop">Noop (Test)</option>
+        </select>
+      </label>
+    </div>
+    <label class="checkbox-row">
+      <input type="checkbox" name="focus" value="true" checked>
+      <span>Focus immediately</span>
+    </label>
+    <button type="submit" class="btn-primary">Add Project</button>
   </form>
 </details>

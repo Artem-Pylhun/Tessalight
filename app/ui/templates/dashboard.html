@@ -2,13 +2,63 @@
 {% block content %}
 <div class="grid">
   <aside class="sidebar">
-    <section id="projects-panel" class="card">
+    <section id="projects-panel" class="card sidebar-card">
       {% include "partials/projects.html" %}
     </section>
+
+    {% if focused_project %}
+    <section id="tasks-panel" class="card sidebar-card">
+      {% include "partials/tasks.html" %}
+    </section>
+    {% endif %}
   </aside>
 
   <section class="workspace">
     {% if focused_project %}
+      <div class="kpi-strip">
+        <div class="kpi-tile">
+          <span class="kpi-label">Primary Checkout</span>
+          <div class="kpi-value">
+            {% if briefing and briefing.git.available %}
+              <code>{{ briefing.git.branch }}</code>
+              {% if briefing.git.is_dirty %}
+                <span class="tag warn">Dirty</span>
+              {% else %}
+                <span class="tag active">Clean</span>
+              {% endif %}
+            {% else %}
+              <code>{{ focused_project.default_branch }}</code>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="kpi-tile">
+          <span class="kpi-label">Work Items</span>
+          <div class="kpi-value">
+            <strong>{{ work_items | length }}</strong>
+            <span class="muted">({{ active_worktrees_count or 0 }} worktrees)</span>
+          </div>
+        </div>
+
+        <div class="kpi-tile {% if pending_approvals_count %}kpi-alert{% endif %}">
+          <span class="kpi-label">Approval Gate</span>
+          <div class="kpi-value">
+            <strong>{{ pending_approvals_count or 0 }}</strong>
+            <span class="muted">pending review</span>
+          </div>
+        </div>
+
+        <div class="kpi-tile">
+          <span class="kpi-label">Tasks &amp; Runs</span>
+          <div class="kpi-value">
+            <strong>{{ open_tasks_count or 0 }}</strong> <span class="muted">open</span>
+            {% if active_runs_count %}
+              <span class="tag status-running">{{ active_runs_count }} active</span>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+
       <section id="briefing-panel" class="card">
         {% include "partials/briefing.html" %}
       </section>
@@ -27,9 +77,10 @@
         </section>
       </div>
     {% else %}
-      <section class="card empty-state">
+      <section class="card empty-hero">
+        <div class="hero-icon">&#9670;</div>
         <h2>Welcome to Tessella</h2>
-        <p>Register a local repository on the left to restore project context and manage worktrees safely.</p>
+        <p>Register a local Git repository on the left to restore project context, isolate coding branches in Git worktrees, and run Antigravity or Hermes safely behind human approval gates.</p>
       </section>
     {% endif %}
   </section>

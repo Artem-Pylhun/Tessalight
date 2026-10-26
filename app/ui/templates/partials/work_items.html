@@ -1,53 +1,89 @@
-<h2>Work Items</h2>
-<form class="inline-form" method="post" action="/work-items" hx-post="/work-items" hx-target="#work-items-panel" hx-swap="innerHTML">
+<div class="section-header">
+  <div>
+    <h2>Work Items &amp; Worktrees</h2>
+    <span class="section-sub">Coding items (feature, bug, refactor) execute inside isolated Git worktrees</span>
+  </div>
+  <span class="count-pill">{{ work_items | length }}</span>
+</div>
+
+<form class="inline-form workitem-create-bar" method="post" action="/work-items" hx-post="/work-items" hx-target="#work-items-panel" hx-swap="innerHTML">
   <input type="hidden" name="project_id" value="{{ focused_project.id }}">
-  <input type="text" name="title" required placeholder="New work item title...">
-  <select name="kind">
-    <option value="feature">feature</option>
-    <option value="bug">bug</option>
-    <option value="refactor">refactor</option>
-    <option value="research">research</option>
-    <option value="docs">docs</option>
+  <input type="text" name="title" required placeholder="New work item title (e.g. Add Antigravity CLI adapter)...">
+  <select name="kind" title="Work item category">
+    <option value="feature">&#9889; feature (worktree)</option>
+    <option value="bug">&#128027; bug (worktree)</option>
+    <option value="refactor">&#128295; refactor (worktree)</option>
+    <option value="research">&#128300; research (read-only)</option>
+    <option value="docs">&#128196; docs (read-only)</option>
   </select>
-  <button type="submit">Add Work Item</button>
+  <button type="submit" class="btn-primary">+ Add Work Item</button>
 </form>
 
-<ul class="item-list">
+<ul class="item-list workitem-list">
   {% for wi in work_items %}
-  <li class="item-row">
-    <div>
-      <strong>#{{ wi.id }} {{ wi.title }}</strong>
-      <span class="tag">{{ wi.kind }}</span>
-      <span class="tag status-{{ wi.status | lower }}">{{ wi.status }}</span>
+  <li class="workitem-card status-border-{{ wi.status | lower }}">
+    <div class="workitem-main">
+      <div class="workitem-title-row">
+        <span class="wi-id">#{{ wi.id }}</span>
+        <strong class="wi-title">{{ wi.title }}</strong>
+        <span class="tag kind-{{ wi.kind }}">{{ wi.kind }}</span>
+        <span class="tag status-{{ wi.status | lower }}">{{ wi.status }}</span>
+      </div>
+
+      {% if wi.description %}
+      <div class="wi-desc">{{ wi.description }}</div>
+      {% endif %}
+
       {% if wi.branch_name %}
-      <div class="meta">Branch: <code>{{ wi.branch_name }}</code> {% if wi.worktree_path %}| Worktree: <code>{{ wi.worktree_path }}</code>{% endif %}</div>
+      <div class="worktree-banner">
+        <span>&#9095; Branch: <code>{{ wi.branch_name }}</code></span>
+        {% if wi.worktree_path %}
+        <span class="wt-sep">|</span>
+        <span>Worktree: <code>{{ wi.worktree_path }}</code></span>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      {% if wi.kind in ('feature', 'bug', 'refactor') and wi.status not in ('DONE', 'ABANDONED', 'BLOCKED_ON_USER') %}
+      <form class="coding-turn-bar" method="post" action="/work-items/{{ wi.id }}/continue" hx-post="/work-items/{{ wi.id }}/continue" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals">
+        <input type="text" name="prompt_text" placeholder="Coding instructions for {{ focused_project.preferred_adapter }} (or leave blank to continue)...">
+        <button type="submit" class="btn-small btn-accent">&#9654; Continue Coding</button>
+      </form>
+      {% elif wi.kind in ('research', 'docs') and wi.status not in ('DONE', 'ABANDONED') %}
+      <form class="coding-turn-bar" method="post" action="/runs" hx-post="/runs" hx-target="#runs-panel" hx-swap="innerHTML" data-refresh-panels="approvals">
+        <input type="hidden" name="project_id" value="{{ focused_project.id }}">
+        <input type="hidden" name="work_item_id" value="{{ wi.id }}">
+        <input type="hidden" name="workflow_type" value="{% if wi.kind == 'research' %}research{% else %}plan{% endif %}">
+        <input type="hidden" name="execution_mode" value="READ_ONLY">
+        <input type="hidden" name="adapter_name" value="{{ focused_project.preferred_adapter }}">
+        <input type="text" name="prompt_text" value="{{ wi.title }}" placeholder="Read-only research or plan prompt...">
+        <button type="submit" class="btn-small btn-secondary">&#9654; Run Read-Only</button>
+      </form>
       {% endif %}
     </div>
-    <div class="actions">
+
+    <div class="actions workitem-actions">
       {% if not wi.worktree_path and wi.kind in ('feature', 'bug', 'refactor') and wi.status not in ('DONE', 'ABANDONED') %}
       <form method="post" action="/work-items/{{ wi.id }}/worktree" hx-post="/work-items/{{ wi.id }}/worktree" hx-target="#work-items-panel" hx-swap="innerHTML">
-        <button type="submit" class="btn-small">Create Worktree</button>
+        <button type="submit" class="btn-small btn-secondary">Create Worktree</button>
       </form>
       {% endif %}
-      {% if wi.kind in ('feature', 'bug', 'refactor') and wi.status in ('READY', 'IN_PROGRESS') %}
-      <form method="post" action="/work-items/{{ wi.id }}/continue" hx-post="/work-items/{{ wi.id }}/continue" hx-target="#work-items-panel" hx-swap="innerHTML">
-        <button type="submit" class="btn-small">Continue Coding</button>
-      </form>
-      {% endif %}
+
       {% if wi.status in ('IN_PROGRESS', 'READY_FOR_REVIEW') %}
-      <form method="post" action="/work-items/{{ wi.id }}/handoff" hx-post="/work-items/{{ wi.id }}/handoff" hx-target="#approvals-panel" hx-swap="innerHTML">
-        <button type="submit" class="btn-small">Handoff</button>
+      <form method="post" action="/work-items/{{ wi.id }}/handoff" hx-post="/work-items/{{ wi.id }}/handoff" hx-target="#approvals-panel" hx-swap="innerHTML" data-refresh-panels="runs,work-items">
+        <button type="submit" class="btn-small btn-warn">Handoff</button>
       </form>
       {% endif %}
+
       {% for next_state in allowed_transitions.get(wi.id, ()) %}
       <form method="post" action="/work-items/{{ wi.id }}/transition" hx-post="/work-items/{{ wi.id }}/transition" hx-target="#work-items-panel" hx-swap="innerHTML">
         <input type="hidden" name="to_status" value="{{ next_state }}">
-        <button type="submit" class="btn-small">&rarr; {{ next_state }}</button>
+        <button type="submit" class="btn-small btn-ghost-border">&rarr; {{ next_state }}</button>
       </form>
       {% endfor %}
     </div>
   </li>
   {% else %}
-  <li class="muted">No work items yet.</li>
+  <li class="empty-hint">No work items yet. Create a feature, bug, or refactor above to start an isolated coding branch.</li>
   {% endfor %}
 </ul>

@@ -103,3 +103,52 @@ def focus_project(
     if wants_json(request):
         return JSONResponse(asdict(focused))
     return RedirectResponse(url="/", status_code=303)
+
+
+@router.post("/{project_id}/adapter")
+async def update_project_adapter(
+    project_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    if "application/json" in request.headers.get("Content-Type", ""):
+        data = await request.json()
+    else:
+        form = await request.form()
+        data = dict(form)
+
+    adapter_val = str(data.get("preferred_adapter", "")).strip()
+    svc = ProjectService(conn, settings)
+    updated = svc.update_project(project_id, preferred_adapter=adapter_val)
+
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/projects.html",
+            context=ctx,
+        )
+    if wants_json(request):
+        return JSONResponse(asdict(updated))
+    return RedirectResponse(url="/", status_code=303)
+
+
+@router.post("/{project_id}/seed-obsidian")
+def seed_project_obsidian_docs(
+    project_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    created_ids = ProjectService(conn, settings).seed_obsidian_docs_proposals(project_id)
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/approvals.html",
+            context=ctx,
+        )
+    if wants_json(request):
+        return JSONResponse({"approval_ids": created_ids, "count": len(created_ids)}, status_code=201)
+    return RedirectResponse(url="/", status_code=303)

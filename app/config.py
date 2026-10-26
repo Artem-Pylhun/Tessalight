@@ -108,6 +108,8 @@ class Settings:
     llm_model: str = "default"
     llm_api_key: str | None = None
     hermes_bin: str = "hermes"
+    agy_bin: str = "agy"
+    agy_effort: str = ""
     max_concurrent_runs: int = 2
 
     def __post_init__(self) -> None:
@@ -118,6 +120,10 @@ class Settings:
             raise ConfigError("trace_payload_max_bytes must be at least 256 bytes.")
         if self.max_concurrent_runs < 1:
             raise ConfigError("max_concurrent_runs must be at least 1.")
+        if self.agy_effort and self.agy_effort not in ("low", "medium", "high", "xhigh", "max"):
+            raise ConfigError(
+                f"Invalid agy_effort {self.agy_effort!r}; expected low, medium, high, xhigh, or max."
+            )
 
     @classmethod
     def from_env(
@@ -134,6 +140,8 @@ class Settings:
         llm_model: str | None = None,
         llm_api_key: str | None = None,
         hermes_bin: str | None = None,
+        agy_bin: str | None = None,
+        agy_effort: str | None = None,
         max_concurrent_runs: int | None = None,
     ) -> Settings:
         env_data = os.environ.get("TESSELLA_DATA_DIR")
@@ -194,6 +202,16 @@ class Settings:
             if hermes_bin is not None
             else os.environ.get("TESSELLA_HERMES_BIN", "hermes")
         )
+        resolved_agy_bin = (
+            agy_bin
+            if agy_bin is not None
+            else os.environ.get("TESSELLA_AGY_BIN", "agy")
+        )
+        resolved_agy_effort = (
+            agy_effort
+            if agy_effort is not None
+            else os.environ.get("TESSELLA_AGY_EFFORT", "").strip().lower()
+        )
         raw_max_concurrent = (
             max_concurrent_runs
             if max_concurrent_runs is not None
@@ -215,6 +233,8 @@ class Settings:
             llm_model=resolved_llm_model,
             llm_api_key=resolved_llm_key,
             hermes_bin=resolved_hermes_bin,
+            agy_bin=resolved_agy_bin,
+            agy_effort=resolved_agy_effort,
             max_concurrent_runs=resolved_max_concurrent,
         )
 

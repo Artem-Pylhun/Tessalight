@@ -263,7 +263,17 @@ uv run tessella project add "My Project" `
 
 ---
 
-### 4. Starting the Web UI
+### 4. Launching Tessella (Standalone Windows App or Browser)
+
+To open Tessella as a **standalone chromeless Windows Desktop App window** (no browser tabs or URL bar; automatically stops the local server when you close the window):
+
+```powershell
+uv run tessella app
+```
+
+*(Or simply double-click **`Tessella.bat`** in File Explorer, or pin it to your Windows Start Menu / Taskbar!)*
+
+If you prefer running it inside a regular browser tab instead:
 
 ```powershell
 uv run tessella serve
@@ -277,9 +287,12 @@ Then open **`http://127.0.0.1:8780`** in your browser. Press `Ctrl+C` in PowerSh
 
 | Goal | Command |
 | :--- | :--- |
+| Launch standalone Windows Desktop App window | `uv run tessella app` *(or double-click `Tessella.bat`)* |
+| Launch localhost server (`127.0.0.1:8780` only) | `uv run tessella serve` |
 | Initialize `~/.tessella` database & folders | `uv run tessella init` |
-| Check SQLite, Git, roots & broken worktrees | `uv run tessella doctor` |
-| Register a project | `uv run tessella project add "Name" --repo '$CODE_ROOT/dir' --obsidian "Projects/Name" --alias short --focus` |
+| Check SQLite, Git, `agy`, `hermes` & roots | `uv run tessella doctor` |
+| Register a project with Antigravity CLI (`agy`) | `uv run tessella project add "Name" --repo '$CODE_ROOT/dir' --obsidian "Projects/Name" --adapter antigravity --focus` |
+| Switch an existing project's agent adapter | `uv run tessella project update <id-or-alias> --adapter antigravity` |
 | List all projects (`*` = focused) | `uv run tessella project list` |
 | Switch focused project | `uv run tessella project focus <id-or-alias>` |
 | Create a work item | `uv run tessella work-item add "Fix login bug" --kind bug --description "Details"` |
@@ -288,7 +301,6 @@ Then open **`http://127.0.0.1:8780`** in your browser. Press `Ctrl+C` in PowerSh
 | Generate end-of-day handoff proposal | `uv run tessella handoff --work-item 1 --blockers "None" --next-steps "Write tests"` |
 | Export portable project list for another PC | `uv run tessella project export -o projects.json` |
 | Import portable project list on another PC | `uv run tessella project import projects.json --overwrite` |
-| Launch dashboard (`127.0.0.1:8780` only) | `uv run tessella serve` |
 | Run automated test & security checks | `uv run python scripts/check_quality.py` and `uv run pytest` |
 
 ---

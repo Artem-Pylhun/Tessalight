@@ -1,0 +1,30 @@
+<div class="section-header">
+  <h2>Tasks</h2>
+  <span class="count-pill">{{ tasks | length }}</span>
+</div>
+
+<form class="inline-form compact-form" method="post" action="/tasks" hx-post="/tasks" hx-target="#tasks-panel" hx-swap="innerHTML">
+  <input type="hidden" name="project_id" value="{{ focused_project.id }}">
+  <input type="text" name="title" required placeholder="Quick task...">
+  <button type="submit" class="btn-small">+</button>
+</form>
+
+<ul class="item-list task-checklist">
+  {% for t in tasks %}
+  <li class="task-row {% if t.status == 'DONE' %}task-done{% endif %}">
+    <form method="post" action="/tasks/{{ t.id }}/toggle" hx-post="/tasks/{{ t.id }}/toggle" hx-target="#tasks-panel" hx-swap="innerHTML" class="task-toggle-form">
+      <button type="submit" class="task-check" title="Toggle status">
+        {% if t.status == 'DONE' %}&#10003;{% else %}&nbsp;{% endif %}
+      </button>
+    </form>
+    <div class="task-body">
+      <span class="task-title">{{ t.title }}</span>
+      {% if t.description %}
+      <div class="meta">{{ t.description }}</div>
+      {% endif %}
+    </div>
+  </li>
+  {% else %}
+  <li class="empty-hint">No tasks yet. Approve a plan or add one above.</li>
+  {% endfor %}
+</ul>

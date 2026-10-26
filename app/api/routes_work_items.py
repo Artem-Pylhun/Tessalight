@@ -198,7 +198,7 @@ async def continue_work_item(
     worker = getattr(request.app.state, "worker", None)
     has_worker = worker is not None and getattr(worker, "_running", False)
 
-    prompt_text = str(data.get("prompt_text", "Continue coding"))
+    prompt_text = str(data.get("prompt_text", "")).strip() or "Continue coding"
     runs_svc = RunService(
         conn,
         trace_payload_max_bytes=settings.trace_payload_max_bytes,

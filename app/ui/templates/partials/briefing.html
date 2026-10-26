@@ -1,35 +1,72 @@
-<h2>Project Briefing — {{ focused_project.name }}</h2>
+<div class="section-header">
+  <div>
+    <h2>Project Briefing — {{ focused_project.name }}</h2>
+    <span class="section-sub">Instant deterministic context snapshot (Zero LLM tokens)</span>
+  </div>
+  <div class="actions">
+    <form method="post" action="/projects/{{ focused_project.id }}/seed-obsidian" hx-post="/projects/{{ focused_project.id }}/seed-obsidian" hx-target="#approvals-panel" hx-swap="innerHTML">
+      <button type="submit" class="btn-small btn-secondary" title="Queue repo documentation and guidelines as Obsidian proposals">+ Sync Repo Docs to Vault</button>
+    </form>
+    <button type="button" class="btn-small btn-secondary" hx-get="/briefing?project_id={{ focused_project.id }}" hx-target="#briefing-panel" hx-swap="innerHTML">&#8635; Refresh Briefing</button>
+  </div>
+</div>
+
 {% if briefing %}
   <div class="briefing-grid">
-    <div>
-      <h3>Git Repository</h3>
+    <div class="subcard">
+      <div class="subcard-header">
+        <h3>Git Repository</h3>
+        {% if briefing.git.available %}
+          {% if briefing.git.is_dirty %}
+            <span class="tag warn">Dirty Working Tree</span>
+          {% else %}
+            <span class="tag active">Clean</span>
+          {% endif %}
+        {% endif %}
+      </div>
       {% if briefing.git.available %}
-        <p>Branch: <code>{{ briefing.git.branch }}</code> @ <code>{{ briefing.git.head_short }}</code>
-        {% if briefing.git.is_dirty %}<span class="tag warn">Dirty</span>{% else %}<span class="tag active">Clean</span>{% endif %}</p>
+        <div class="git-branch-line">
+          <span>Branch <code>{{ briefing.git.branch }}</code></span>
+          <span class="muted">@</span>
+          <code>{{ briefing.git.head_short }}</code>
+        </div>
         {% if briefing.git.recent_commits %}
-        <ul class="compact-list">
+        <ul class="commit-list">
           {% for c in briefing.git.recent_commits %}
-          <li><code>{{ c.short_sha }}</code> {{ c.subject }}</li>
+          <li>
+            <code class="commit-sha">{{ c.short_sha }}</code>
+            <span class="commit-msg">{{ c.subject }}</span>
+          </li>
           {% endfor %}
         </ul>
         {% endif %}
       {% else %}
-        <p class="muted">{{ briefing.git.error or "Git repository unavailable." }}</p>
+        <p class="empty-hint">{{ briefing.git.error or "Git repository unavailable." }}</p>
       {% endif %}
     </div>
-    <div>
-      <h3>Obsidian Context (Read-Only)</h3>
+
+    <div class="subcard">
+      <div class="subcard-header">
+        <h3>Obsidian Vault Context</h3>
+        <span class="tag">Read-Only Jail</span>
+      </div>
       {% if briefing.obsidian.notes %}
-        <ul class="compact-list">
+        <ul class="note-preview-list">
           {% for n in briefing.obsidian.notes %}
-          <li><strong>{{ n.category }}</strong>: <code>{{ n.rel_path }}</code> — {{ n.preview }}</li>
+          <li>
+            <div class="note-preview-top">
+              <span class="tag note-cat">{{ n.category }}</span>
+              <code>{{ n.rel_path }}</code>
+            </div>
+            <div class="note-preview-snippet">{{ n.preview }}</div>
+          </li>
           {% endfor %}
         </ul>
       {% else %}
-        <p class="muted">{{ briefing.obsidian.notice or "No Obsidian notes found." }}</p>
+        <p class="empty-hint">{{ briefing.obsidian.notice or "No Obsidian notes found yet. Approve a handoff or note proposal to populate." }}</p>
       {% endif %}
     </div>
   </div>
 {% else %}
-  <p class="muted">Repo: <code>{{ focused_project.repo_path }}</code> | Tasks: {{ tasks | length }}</p>
+  <p class="muted">Repo: <code>{{ focused_project.repo_path }}</code> | Open Tasks: {{ tasks | length }}</p>
 {% endif %}

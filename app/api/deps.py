@@ -80,19 +80,21 @@ def build_approval_views(
                             cur_sha = ""
                             cur_text = ""
 
-                        exp_sha = payload.get("expected_sha256")
-                        if exp_sha is not None:
-                            clean_exp = exp_sha.strip().lower()
-                            if not clean_exp and target_exists:
-                                has_drift = True
-                                drift_warning = "File already exists concurrently on disk."
-                            elif clean_exp:
-                                if not target_exists:
+                        # Only check drift for pending proposals
+                        if ap.status == "PENDING":
+                            exp_sha = payload.get("expected_sha256")
+                            if exp_sha is not None:
+                                clean_exp = exp_sha.strip().lower()
+                                if not clean_exp and target_exists:
                                     has_drift = True
-                                    drift_warning = "Target file does not exist on disk."
-                                elif cur_sha.lower() != clean_exp:
-                                    has_drift = True
-                                    drift_warning = f"On-disk content drifted (current SHA: {cur_sha[:8]}..., expected: {clean_exp[:8]}...)."
+                                    drift_warning = "File already exists concurrently on disk."
+                                elif clean_exp:
+                                    if not target_exists:
+                                        has_drift = True
+                                        drift_warning = "Target file does not exist on disk."
+                                    elif cur_sha.lower() != clean_exp:
+                                        has_drift = True
+                                        drift_warning = f"On-disk content drifted (current SHA: {cur_sha[:8]}..., expected: {clean_exp[:8]}...)."
 
                         prop_content = str(payload.get("content", ""))
                         if ap.proposal_type == "append_obsidian_note":
@@ -207,6 +209,11 @@ def build_dashboard_context(
         else:
             briefing = BriefingService(conn, settings).build_briefing(focused.id)
 
+    pending_approvals_count = sum(1 for a in approvals if a.status == "PENDING")
+    open_tasks_count = sum(1 for t in tasks if str(t.status) == "OPEN")
+    active_runs_count = sum(1 for r in runs if str(r.status) in ("QUEUED", "RUNNING"))
+    active_worktrees_count = sum(1 for w in work_items if w.worktree_path and str(w.status) not in ("DONE", "ABANDONED"))
+
     return {
         "projects": projects,
         "focused_project": focused,
@@ -216,4 +223,8 @@ def build_dashboard_context(
         "runs": runs,
         "tasks": tasks,
         "briefing": briefing,
+        "pending_approvals_count": pending_approvals_count,
+        "open_tasks_count": open_tasks_count,
+        "active_runs_count": active_runs_count,
+        "active_worktrees_count": active_worktrees_count,
     }

@@ -257,3 +257,11 @@ project setup are ready.
 **Consequences:**
 - UI-driven coding sessions, question/answer resumptions, and live trace inspection operate end-to-end across `NoopAgentAdapter` and `HermesAgentAdapter`.
 - Human edits during approval cannot bypass payload validation, size caps, or secret scrubbing.
+
+
+## 2026-10-26 — Antigravity CLI Adapter, Runtime MCP Plugin & Standalone Desktop Window
+
+- **Google Antigravity CLI (`agy`) Adapter**: Added `AntigravityAgentAdapter` (`app/agents/antigravity.py`) behind `CodingAgentAdapter` without altering database schemas or core orchestration workflows. Maps `READ_ONLY` runs to `--mode plan --sandbox` and `WORKSPACE_WRITE` runs to `--mode accept-edits --sandbox` (never `--dangerously-skip-permissions`), resuming multi-turn sessions via `--conversation <native_session_id>`.
+- **Zero-Dirtiness Runtime MCP Plugin Injection + Native Repo Plugin**: `AntigravityAgentAdapter` stages an ephemeral `.agents/plugins/tessella-runtime/` directory outside the target repository checkout and mounts it via `--add-dir`, exposing `tessella-obsidian` and `tessella-companion` stdio MCP servers to `agy` while keeping `git status --porcelain` clean on `READ_ONLY` runs across any repository. Also shipped a native `.agents/plugins/tessella/` plugin (`plugin.json`, `mcp_config.json`, and `skills/tessella-companion/SKILL.md`) for interactive `agy` self-improvement sessions.
+- **Standalone Chromeless Desktop Window (`tessella app` / `Tessella.bat`)**: Added `app/desktop.py` using pure standard-library process management (`subprocess.Popen(..., shell=False)`) to host the `127.0.0.1:8780` FastAPI + HTMX dashboard inside a dedicated chromeless Microsoft Edge / Chromium `--app=` window with an isolated `--user-data-dir`, automatically shutting down Uvicorn and `RunWorker` when the desktop window closes.
+- **Workspace UI Overhaul & Live Sync**: Upgraded the zero-CDN dashboard UI with a sticky desktop titlebar, one-click active agent switcher (`POST /projects/{id}/adapter` and `tessella project update`), KPI strip, interactive `Tasks` checklist (`/tasks`), syntax-colored unified diff viewer, JSON-formatted trace inspector, error toast notifications, and cross-panel auto-sync.

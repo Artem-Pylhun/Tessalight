@@ -94,6 +94,7 @@ class RunRepository:
         *,
         status: RunStatus,
         summary_text: str = "",
+        model_name: str | None = None,
         prompt_tokens: int | None = None,
         completion_tokens: int | None = None,
         duration_ms: int | None = None,
@@ -101,11 +102,13 @@ class RunRepository:
     ) -> Run | None:
         now = utc_now_iso()
         finished_at = now if status in (RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED) else None
+        clean_model = model_name.strip() if model_name else None
         cur = self._conn.execute(
             """
             UPDATE runs
             SET status = ?,
                 summary_text = ?,
+                model_name = COALESCE(?, NULLIF(model_name, ''), model_name),
                 prompt_tokens = COALESCE(?, prompt_tokens),
                 completion_tokens = COALESCE(?, completion_tokens),
                 duration_ms = COALESCE(?, duration_ms),
@@ -116,6 +119,7 @@ class RunRepository:
             (
                 str(status),
                 summary_text,
+                clean_model,
                 prompt_tokens,
                 completion_tokens,
                 duration_ms,

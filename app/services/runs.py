@@ -464,7 +464,22 @@ class RunService:
                         },
                     )
 
-                if result.questions:
+                mcp_question_rows = self._conn.execute(
+                    "SELECT payload_json FROM trace_events WHERE run_id = ? AND event_type = ? ORDER BY seq ASC",
+                    (run.id, str(TraceEventType.QUESTION)),
+                ).fetchall()
+                all_questions = list(result.questions)
+                if not all_questions and mcp_question_rows:
+                    import json as _json
+                    for qrow in mcp_question_rows:
+                        try:
+                            qdata = _json.loads(str(qrow["payload_json"]))
+                            if isinstance(qdata, dict) and qdata.get("question"):
+                                all_questions.append(str(qdata["question"]))
+                        except Exception:
+                            all_questions.append("Clarification requested via MCP")
+
+                if all_questions:
                     final_status = RunStatus.PAUSED_ON_USER
                     if run.session_id is not None:
                         session = self._sessions.get_by_id(run.session_id)
@@ -481,7 +496,7 @@ class RunService:
                                 wi.id,
                                 WorkItemStatus.BLOCKED_ON_USER,
                                 actor=ActorType.AGENT,
-                                reason=f"Agent asked: {result.questions[0]}",
+                                reason=f"Agent asked: {all_questions[0]}",
                             )
                 else:
                     final_status = RunStatus.COMPLETED
@@ -499,6 +514,7 @@ class RunService:
                     run.id,
                     status=final_status,
                     summary_text=safe_summary,
+                    model_name=result.model_name or None,
                     prompt_tokens=result.prompt_tokens,
                     completion_tokens=result.completion_tokens,
                     duration_ms=duration_ms,
