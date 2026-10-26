@@ -1,0 +1,154 @@
+<div class="pr-review-container">
+  <div class="pr-review-header">
+    <div class="pr-review-meta">
+      <span class="pr-branch-flow">
+        <code>{{ diff_data.branch_name }}</code> &rarr; <code>{{ diff_data.default_branch }}</code>
+      </span>
+      <span class="tag tag-commits">{{ diff_data.review.ahead_commits }} commit(s) ahead</span>
+      {% if diff_data.review.is_clean %}
+      <span class="tag tag-clean">&#10004; Worktree clean</span>
+      {% else %}
+      <span class="tag tag-dirty">&#9888; Worktree dirty ({{ diff_data.review.dirty_files | length }} uncommitted file(s))</span>
+      {% endif %}
+      {% if diff_data.behind_commits and diff_data.behind_commits > 0 %}
+      <span class="tag tag-behind">&#128259; {{ diff_data.behind_commits }} commit(s) behind {{ diff_data.default_branch }}</span>
+      {% endif %}
+      {% if diff_data.has_remote %}
+        {% if diff_data.remote_branch %}
+        <span class="tag tag-remote" title="Remote tracking status">&#9729; {{ diff_data.remote_branch }} (+{{ diff_data.remote_ahead }}/-{{ diff_data.remote_behind }})</span>
+        {% else %}
+        <span class="tag muted" title="Not yet pushed to remote">&#9729; Local only</span>
+        {% endif %}
+      {% endif %}
+      {% if diff_data.can_merge %}
+      <span class="tag tag-mergeable">&#10004; Mergeable without conflicts</span>
+      {% elif diff_data.has_active_conflict or diff_data.review.has_potential_conflicts %}
+      <span class="tag tag-conflict">&#9888; Merge conflicts detected</span>
+      {% elif diff_data.review.is_merged_into_default %}
+      <span class="tag tag-merged">&#10004; Already merged into {{ diff_data.default_branch }}</span>
+      {% endif %}
+    </div>
+
+    <div class="pr-action-buttons" style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+      {% if diff_data.worktree_path and not diff_data.review.is_merged_into_default and not diff_data.has_active_conflict %}
+      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/run-tests" hx-post="/work-items/{{ diff_data.work_item_id }}/run-tests" hx-target="#work-item-diff-{{ diff_data.work_item_id }}" hx-swap="innerHTML" hx-indicator="#test-runner-indicator-{{ diff_data.work_item_id }}">
+        <button type="submit" class="btn-small btn-secondary" title="Execute automated test suite inside this isolated worktree">&#129514; Run Tests{% if diff_data.detected_test_command %} (<code>{{ diff_data.detected_test_command }}</code>){% endif %}</button>
+      </form>
+      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/sync-main" hx-post="/work-items/{{ diff_data.work_item_id }}/sync-main" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals">
+        <button type="submit" class="btn-small btn-secondary" title="Merge latest commits from {{ diff_data.default_branch }} into this worktree">&#128259; Sync with {{ diff_data.default_branch }}{% if diff_data.behind_commits %} ({{ diff_data.behind_commits }} behind){% endif %}</button>
+      </form>
+      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/push-remote" hx-post="/work-items/{{ diff_data.work_item_id }}/push-remote" hx-target="#work-items-panel" hx-swap="innerHTML" onsubmit="return confirm('Push {{ diff_data.branch_name }} to origin for team review?');">
+        <button type="submit" class="btn-small btn-secondary" title="Safely push this branch to remote origin">&#128640; Push Branch</button>
+      </form>
+      {% endif %}
+
+      {% if diff_data.can_merge %}
+      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/merge" hx-post="/work-items/{{ diff_data.work_item_id }}/merge" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals" onsubmit="return confirm('Merge {{ diff_data.branch_name }} into {{ diff_data.default_branch }} and remove isolated worktree?');">
+        <input type="hidden" name="actor" value="human">
+        <button type="submit" class="btn-small btn-primary">&#10004; Merge into Main &amp; Cleanup</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+
+  <div id="test-runner-indicator-{{ diff_data.work_item_id }}" class="htmx-indicator" style="display:none; font-size: 0.82rem; color: #4dabf7; margin-bottom: 0.75rem;">
+    &#9889; Executing automated tests in worktree...
+  </div>
+
+  {% if diff_data.last_test_result %}
+  <div class="pr-test-banner" style="border-radius: 6px; padding: 0.75rem; margin-bottom: 0.75rem; {% if diff_data.last_test_result.passed %}background: rgba(40, 167, 69, 0.12); border: 1px solid #28a745;{% else %}background: rgba(220, 53, 69, 0.12); border: 1px solid #dc3545;{% endif %}">
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+      <div>
+        {% if diff_data.last_test_result.passed %}
+        <strong style="color: #2fb344;">&#10004; Automated Tests Passed</strong>
+        {% else %}
+        <strong style="color: #ff6b6b;">&#10005; Tests Failed (Exit Code {{ diff_data.last_test_result.exit_code }})</strong>
+        {% endif %}
+        <span class="muted" style="font-size: 0.8rem; margin-left: 0.5rem;"><code>{{ diff_data.last_test_result.command }}</code> ({{ (diff_data.last_test_result.duration_ms / 1000) | round(2) }}s)</span>
+      </div>
+      <span class="muted" style="font-size: 0.75rem;">{{ diff_data.last_test_result.executed_at[:19] }}</span>
+    </div>
+
+    {% if diff_data.last_test_result.passed %}
+    <details style="margin-top: 0.5rem;">
+      <summary style="cursor: pointer; font-size: 0.8rem; color: #868e96;">View Output Details</summary>
+      <pre style="max-height: 220px; overflow-y: auto; background: #1a1b1e; padding: 0.5rem; border-radius: 4px; font-size: 0.78rem; margin-top: 0.35rem; white-space: pre-wrap;">{{ diff_data.last_test_result.output }}</pre>
+    </details>
+    {% else %}
+    <pre style="max-height: 240px; overflow-y: auto; background: #1a1b1e; color: #ff8787; padding: 0.6rem; border-radius: 4px; font-size: 0.78rem; margin-top: 0.5rem; white-space: pre-wrap;">{{ diff_data.last_test_result.output }}</pre>
+    <form method="post" action="/work-items/{{ diff_data.work_item_id }}/continue" hx-post="/work-items/{{ diff_data.work_item_id }}/continue" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs" style="margin-top: 0.5rem;">
+      <input type="hidden" name="prompt_text" value="Fix failing tests in #{{ diff_data.work_item_id }}: {{ diff_data.last_test_result.output | truncate(1500) }}. Ensure the code passes all tests and verify.">
+      <button type="submit" class="btn-small btn-accent">&#9889; Ask Agent to Fix Failing Tests</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if diff_data.has_active_conflict %}
+  <div class="pr-conflict-alert" style="background: rgba(220, 53, 69, 0.1); border: 1px solid #dc3545; border-radius: 6px; padding: 0.75rem; margin-bottom: 0.75rem;">
+    <strong style="color: #ff6b6b;">&#9888; Merge Conflicts Detected With {{ diff_data.default_branch }}:</strong>
+    <p style="margin: 0.25rem 0;">The following files have conflict markers:</p>
+    <ul style="margin: 0.25rem 0 0.5rem 1.25rem;">
+      {% for cf in diff_data.conflicted_files %}
+      <li><code>{{ cf }}</code></li>
+      {% endfor %}
+    </ul>
+    <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem;">
+      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/continue" hx-post="/work-items/{{ diff_data.work_item_id }}/continue" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs">
+        <input type="hidden" name="prompt_text" value="Resolve merge conflicts with {{ diff_data.default_branch }} in files: {{ diff_data.conflicted_files | join(', ') }}. Remove conflict markers, preserve both features, ensure code builds and tests pass.">
+        <button type="submit" class="btn-small btn-accent">&#9889; Resolve Conflicts with Agent</button>
+      </form>
+      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/abort-sync" hx-post="/work-items/{{ diff_data.work_item_id }}/abort-sync" hx-target="#work-items-panel" hx-swap="innerHTML">
+        <button type="submit" class="btn-small reject">&#10005; Abort Sync</button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if diff_data.commits %}
+  <div class="pr-commits-section">
+    <div class="pr-section-title">Commits on this branch:</div>
+    <ul class="pr-commit-list">
+      {% for c in diff_data.commits %}
+      <li>
+        <code class="commit-sha">{{ c.short_sha }}</code>
+        <span class="commit-subject">{{ c.subject }}</span>
+        <span class="muted commit-date">{{ c.committed_at[:10] }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+
+  {% if diff_data.review.dirty_files %}
+  <div class="pr-dirty-section">
+    <div class="pr-section-title muted">Uncommitted changes in worktree (will be auto-committed during merge):</div>
+    <div class="dirty-file-list">
+      {% for df in diff_data.review.dirty_files %}
+      <span class="dirty-file-badge">{{ df }}</span>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if diff_data.conflict_preview %}
+  <div class="pr-conflict-alert">
+    <strong>Merge Conflict Details:</strong>
+    <pre class="conflict-preview">{{ diff_data.conflict_preview }}</pre>
+  </div>
+  {% endif %}
+
+  {% if diff_data.branch_diff %}
+  <div class="pr-diff-wrapper">
+    <div class="pr-section-title">Changes vs <code>{{ diff_data.default_branch }}</code>:</div>
+    <div class="diff-view">{% for line in diff_data.branch_diff.splitlines() %}<div class="diff-line {% if line.startswith('+++') or line.startswith('---') %}diff-meta{% elif line.startswith('+') %}diff-add{% elif line.startswith('-') %}diff-del{% elif line.startswith('@@') %}diff-hunk{% endif %}">{{ line }}</div>{% endfor %}</div>
+  </div>
+  {% elif diff_data.uncommitted_diff %}
+  <div class="pr-diff-wrapper">
+    <div class="pr-section-title">Uncommitted Worktree Changes:</div>
+    <div class="diff-view">{% for line in diff_data.uncommitted_diff.splitlines() %}<div class="diff-line {% if line.startswith('+++') or line.startswith('---') %}diff-meta{% elif line.startswith('+') %}diff-add{% elif line.startswith('-') %}diff-del{% elif line.startswith('@@') %}diff-hunk{% endif %}">{{ line }}</div>{% endfor %}</div>
+  </div>
+  {% else %}
+  <div class="empty-hint muted pr-no-changes">No file changes detected between branches.</div>
+  {% endif %}
+</div>

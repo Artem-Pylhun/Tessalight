@@ -59,6 +59,9 @@ def build_parser() -> argparse.ArgumentParser:
     proj_seed = proj_sub.add_parser("seed-obsidian", help="Queue repository docs and guidelines into Obsidian approval queue")
     proj_seed.add_argument("--project", default=None, help="Project identifier (defaults to focused project)")
 
+    proj_scan = proj_sub.add_parser("scan", help="Universally scan codebase and propose structured Obsidian notes")
+    proj_scan.add_argument("--project", default=None, help="Project identifier (defaults to focused project)")
+
     proj_export = proj_sub.add_parser("export", help="Export portable project manifest")
     proj_export.add_argument("--output", "-o", default=None, help="Output JSON file path (defaults to stdout)")
 
@@ -100,9 +103,9 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument("--port", type=int, default=8780, help="Localhost TCP port (default: 8780)")
     serve_parser.add_argument("--app", "--desktop", dest="desktop_app", action="store_true", help="Open in standalone chromeless desktop window")
 
-    # app / desktop standalone window
-    for desktop_cmd in ("app", "desktop"):
-        app_parser = sub.add_parser(desktop_cmd, help="Launch Tessella as a standalone local desktop app window")
+    # app / desktop / open standalone window
+    for desktop_cmd in ("app", "desktop", "open"):
+        app_parser = sub.add_parser(desktop_cmd, help="Launch or summon Tessella standalone desktop app window")
         app_parser.add_argument("--host", default="127.0.0.1", help="Loopback bind host (127.0.0.1 or localhost)")
         app_parser.add_argument("--port", type=int, default=8780, help="Localhost TCP port (default: 8780)")
 
@@ -236,7 +239,7 @@ def main(
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     try:
-        if args.command in ("serve", "app", "desktop"):
+        if args.command in ("serve", "app", "desktop", "open"):
             from dataclasses import replace
 
             validate_loopback_host(args.host)
@@ -245,7 +248,7 @@ def main(
                 if settings is not None
                 else Settings.from_env(host=args.host, port=args.port)
             )
-            if args.command in ("app", "desktop") or getattr(args, "desktop_app", False):
+            if args.command in ("app", "desktop", "open") or getattr(args, "desktop_app", False):
                 from app.desktop import launch_desktop_app
 
                 return launch_desktop_app(cfg)
@@ -325,6 +328,18 @@ def main(
                     target_id = _resolve_target_project_id(proj_svc, args.project)
                     created = proj_svc.seed_obsidian_docs_proposals(target_id)
                     print(f"Queued {len(created)} Obsidian documentation proposals for human approval: {created}")
+                    return 0
+
+                if args.project_cmd == "scan":
+                    target_id = _resolve_target_project_id(proj_svc, args.project)
+                    topology, created = proj_svc.scan_and_propose_obsidian_docs(target_id)
+                    print(f"[OK] Scanned {topology.project_name}: {topology.summary_description}")
+                    print(f"     Primary Stack: {topology.primary_language}")
+                    print(f"     Components: {len(topology.components)} detected")
+                    for c in topology.components:
+                        p_str = f" [ports: {', '.join(str(p) for p in c.ports)}]" if c.ports else ""
+                        print(f"       - {c.name} ({c.component_type.value}): {c.language} ({c.framework or 'native'}){p_str}")
+                    print(f"     Queued {len(created)} structured Obsidian note proposals for human approval: {created}")
                     return 0
 
                 if args.project_cmd == "export":

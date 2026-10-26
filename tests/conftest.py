@@ -8,9 +8,29 @@ import sqlite3
 import subprocess
 
 import pytest
+try:
+    import _pytest.pathlib
+    _orig_cleanup = _pytest.pathlib.cleanup_dead_symlinks
+    def _safe_cleanup(root: Path) -> None:
+        try:
+            _orig_cleanup(root)
+        except Exception:
+            pass
+    _pytest.pathlib.cleanup_dead_symlinks = _safe_cleanup
+
+    _orig_cleanup_numbered = _pytest.pathlib.cleanup_numbered_dir
+    def _safe_cleanup_numbered(root: Path, prefix: str, keep: int, lock_timeout: float) -> None:
+        try:
+            _orig_cleanup_numbered(root, prefix, keep, lock_timeout)
+        except Exception:
+            pass
+    _pytest.pathlib.cleanup_numbered_dir = _safe_cleanup_numbered
+except Exception:
+    pass
 
 from app.config import Settings
 from app.db import connect_db, init_db
+
 
 
 def _git(repo: Path, *args: str) -> None:

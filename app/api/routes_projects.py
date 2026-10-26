@@ -152,3 +152,43 @@ def seed_project_obsidian_docs(
     if wants_json(request):
         return JSONResponse({"approval_ids": created_ids, "count": len(created_ids)}, status_code=201)
     return RedirectResponse(url="/", status_code=303)
+
+
+@router.post("/{project_id}/scan")
+def scan_project_codebase(
+    project_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    topology, created_ids = ProjectService(conn, settings).scan_and_propose_obsidian_docs(project_id)
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/approvals.html",
+            context=ctx,
+        )
+    if wants_json(request):
+        return JSONResponse(
+            {
+                "project_name": topology.project_name,
+                "summary": topology.summary_description,
+                "primary_language": topology.primary_language,
+                "components": [
+                    {
+                        "name": c.name,
+                        "type": str(c.component_type),
+                        "language": c.language,
+                        "framework": c.framework,
+                        "ports": list(c.ports),
+                        "start_command": c.start_command,
+                    }
+                    for c in topology.components
+                ],
+                "detected_ports": list(topology.detected_ports),
+                "approval_ids": created_ids,
+            },
+            status_code=201,
+        )
+    return RedirectResponse(url="/", status_code=303)

@@ -57,17 +57,19 @@ class TaskRepository:
         project_id: int,
         *,
         status: TaskStatus | None = None,
+        work_item_id: int | None = None,
     ) -> list[Task]:
+        query = "SELECT * FROM tasks WHERE project_id = ?"
+        params: list[object] = [project_id]
         if status is not None:
-            rows = self._conn.execute(
-                "SELECT * FROM tasks WHERE project_id = ? AND status = ? ORDER BY id DESC",
-                (project_id, str(status)),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM tasks WHERE project_id = ? ORDER BY id DESC",
-                (project_id,),
-            ).fetchall()
+            query += " AND status = ?"
+            params.append(str(status))
+        if work_item_id is not None:
+            query += " AND work_item_id = ?"
+            params.append(work_item_id)
+        query += " ORDER BY id ASC"
+        rows = self._conn.execute(query, params).fetchall()
+        return [Task.from_row(r) for r in rows]
         return [Task.from_row(row) for row in rows]
 
     def update_status(self, task_id: int, status: TaskStatus) -> Task | None:

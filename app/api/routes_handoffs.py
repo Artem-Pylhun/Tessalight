@@ -84,3 +84,31 @@ async def trigger_handoff(
         },
         status_code=201,
     )
+
+
+@router.post("/handoffs/{approval_id}/sync-repo")
+def sync_handoff_to_repo(
+    approval_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Sync an approved handoff note into the Git repository docs/handoffs/ folder."""
+    svc = HandoffService(conn, settings)
+    synced_path = svc.sync_approved_handoff_to_repo(approval_id)
+
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/approvals.html",
+            context=ctx,
+        )
+
+    return JSONResponse(
+        {
+            "approval_id": approval_id,
+            "synced_file": str(synced_path),
+            "status": "synced",
+        }
+    )

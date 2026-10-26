@@ -1122,3 +1122,148 @@ button.is-loading {
 .toast.toast-ok {
   border-left-color: var(--ok);
 }
+
+/* PR Review & Diff Drawer */
+.pr-drawer {
+  margin: 0.55rem 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: rgba(15, 23, 42, 0.4);
+  padding: 0.35rem 0.55rem;
+}
+
+.pr-drawer summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--accent);
+  display: inline-block;
+  user-select: none;
+}
+
+.pr-drawer summary:hover {
+  color: var(--text);
+}
+
+.pr-drawer-body {
+  margin-top: 0.5rem;
+}
+
+.pr-review-container {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.pr-review-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.pr-review-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+}
+
+.pr-branch-flow code {
+  color: #38bdf8;
+  font-weight: 600;
+}
+
+.tag-commits {
+  background: rgba(56, 189, 248, 0.12);
+  color: #38bdf8;
+}
+
+.tag-clean {
+  background: rgba(16, 185, 129, 0.12);
+  color: #34d399;
+}
+
+.tag-dirty {
+  background: rgba(245, 158, 11, 0.12);
+  color: #fbbf24;
+}
+
+.tag-mergeable {
+  background: rgba(16, 185, 129, 0.18);
+  color: #10b981;
+  font-weight: 600;
+}
+
+.tag-conflict {
+  background: rgba(239, 68, 68, 0.2);
+  color: #ef4444;
+  font-weight: 600;
+}
+
+.tag-merged {
+  background: rgba(148, 163, 184, 0.15);
+  color: var(--muted);
+}
+
+.pr-commit-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.25rem 0;
+  font-size: 0.78rem;
+}
+
+.pr-commit-list li {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.15rem 0;
+}
+
+.commit-sha {
+  color: #f59e0b;
+  font-family: "Cascadia Code", Consolas, monospace;
+}
+
+.commit-subject {
+  color: var(--text);
+}
+
+.dirty-file-badge {
+  display: inline-block;
+  padding: 0.15rem 0.4rem;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  border-radius: var(--radius-sm);
+  color: #fbbf24;
+  font-size: 0.75rem;
+  font-family: monospace;
+  margin: 0.15rem 0.2rem 0.15rem 0;
+}
+
+.pr-conflict-alert {
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  padding: 0.5rem;
+  border-radius: var(--radius-sm);
+  color: #fca5a5;
+  font-size: 0.78rem;
+}
+
+.pr-section-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 0.25rem;
+}
+
+.pr-no-changes {
+  padding: 0.6rem;
+  text-align: center;
+}

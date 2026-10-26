@@ -99,8 +99,38 @@ def wait_for_healthz(health_url: str, *, timeout_seconds: float = 10.0) -> bool:
 def launch_desktop_app(settings: Settings) -> int:
     """Start loopback FastAPI server + RunWorker and open standalone Windows desktop window."""
     validate_loopback_host(settings.host)
-    import uvicorn
 
+    app_url = f"http://{settings.host}:{settings.port}"
+    health_url = f"{app_url}/healthz"
+
+    # If Tessella server is already active, activate existing window or open client window
+    if wait_for_healthz(health_url, timeout_seconds=0.3):
+        if sys.platform == "win32":
+            try:
+                from app.tray_windows import focus_tessella_window
+                if focus_tessella_window():
+                    print(f"Tessella is already running at {app_url} (activated existing window).")
+                    return 0
+            except Exception:
+                pass
+
+        browser_bin = find_app_mode_browser()
+        if browser_bin:
+            profile_dir = settings.data_dir / "desktop-window-profile"
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            cmd = build_desktop_window_command(browser_bin, app_url, profile_dir)
+            subprocess.Popen(
+                cmd,
+                shell=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            print(f"Connected to running Tessella instance at {app_url}.")
+            return 0
+        webbrowser.open(app_url)
+        return 0
+
+    import uvicorn
     from app.main import create_app
 
     app = create_app(settings, start_worker=True)
@@ -120,20 +150,31 @@ def launch_desktop_app(settings: Settings) -> int:
     )
     server_thread.start()
 
-    app_url = f"http://{settings.host}:{settings.port}"
-    health_url = f"{app_url}/healthz"
-
+    tray_companion: Any = None
     try:
         if not wait_for_healthz(health_url, timeout_seconds=12.0):
             print(f"Error: Local server failed to start on {app_url}", file=sys.stderr)
             return 1
+
+        if sys.platform == "win32":
+            try:
+                from app.tray_windows import WindowsTrayCompanion, focus_tessella_window, hide_tessella_window
+                tray_companion = WindowsTrayCompanion(
+                    on_open=focus_tessella_window,
+                    on_minimize=hide_tessella_window,
+                    on_exit=lambda: setattr(server, "should_exit", True),
+                )
+                tray_companion.start()
+                print("System Tray icon active. Press Ctrl+Alt+T anytime to summon Tessella.")
+            except Exception:
+                pass
 
         browser_bin = find_app_mode_browser()
         if browser_bin:
             profile_dir = settings.data_dir / "desktop-window-profile"
             profile_dir.mkdir(parents=True, exist_ok=True)
             cmd = build_desktop_window_command(browser_bin, app_url, profile_dir)
-            print(f"Tessella Desktop App running at {app_url} (close window to exit)...")
+            print(f"Tessella Desktop App running at {app_url} (close window to exit or press Ctrl+Alt+T)...")
             window_proc = subprocess.Popen(
                 cmd,
                 shell=False,
@@ -147,11 +188,13 @@ def launch_desktop_app(settings: Settings) -> int:
         else:
             print(f"Tessella running at {app_url} (press Ctrl+C to stop)...")
             webbrowser.open(app_url)
-            while server_thread.is_alive():
+            while server_thread.is_alive() and not server.should_exit:
                 time.sleep(0.3)
     except KeyboardInterrupt:
         pass
     finally:
+        if tray_companion is not None:
+            tray_companion.stop()
         server.should_exit = True
         app.state.worker.stop()
         server_thread.join(timeout=3.0)

@@ -29,6 +29,11 @@
           <span>Branch <code>{{ briefing.git.branch }}</code></span>
           <span class="muted">@</span>
           <code>{{ briefing.git.head_short }}</code>
+          {% if briefing.git.behind_upstream and briefing.git.behind_upstream > 0 %}
+          <span class="tag tag-behind" title="Commits behind upstream">&#128259; {{ briefing.git.behind_upstream }} behind {{ briefing.git.upstream_branch }}</span>
+          {% elif briefing.git.upstream_branch %}
+          <span class="tag tag-clean" title="Synchronized with upstream">&#10004; In sync with {{ briefing.git.upstream_branch }}</span>
+          {% endif %}
         </div>
         {% if briefing.git.recent_commits %}
         <ul class="commit-list">

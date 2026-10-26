@@ -57,6 +57,7 @@ class ContextPacker:
             "work_item": None,
             "worktree_git_status": None,
             "open_tasks": [],
+            "pinned_files": [],
             "untrusted_obsidian_notes": [],
         }
 
@@ -154,6 +155,32 @@ class ContextPacker:
                         }
                     )
                 pack["untrusted_obsidian_notes"] = notes_list
+
+        # 5.5 Pinned Context Files (loaded from worktree or primary repository)
+        pinned_entries: list[dict[str, Any]] = []
+        if work_item and getattr(work_item, "pinned_files", None):
+            base_dir = (
+                Path(work_item.worktree_path).resolve()
+                if work_item.worktree_path and Path(work_item.worktree_path).exists()
+                else self._projects.resolve_project_repo(project)
+            )
+            for rel in work_item.pinned_files[:5]:
+                try:
+                    target_file = (base_dir / rel).resolve()
+                    if target_file.is_relative_to(base_dir) and target_file.is_file():
+                        raw_bytes = target_file.read_bytes()[:8192]
+                        content_str = raw_bytes.decode("utf-8", errors="replace")
+                        safe_content, _ = redact_secrets(content_str)
+                        pinned_entries.append(
+                            {
+                                "path": rel,
+                                "content": safe_content,
+                                "truncated": target_file.stat().st_size > 8192,
+                            }
+                        )
+                except Exception:
+                    pass
+        pack["pinned_files"] = pinned_entries
 
         # 6. Apply byte capping and deterministic truncation
         return self._cap_context_pack(pack, max_bytes=max_bytes)

@@ -273,6 +273,12 @@ def _compose_agy_prompt(request: AgentRunRequest) -> str:
         ]
         sections.append("Open Tasks: " + "; ".join(task_titles))
 
+    pinned = pack.get("pinned_files")
+    if isinstance(pinned, list) and pinned:
+        pinned_names = [p.get("path") for p in pinned if isinstance(p, dict) and p.get("path")]
+        if pinned_names:
+            sections.append(f"Pinned Key Files: {', '.join(pinned_names)}")
+
     sections.append(
         "MCP Tools Available: Use 'tessella-obsidian' tools (list_notes, read_note, search_notes, "
         "read_project_context) for read-only vault context, and 'tessella-companion' tools "
@@ -392,8 +398,9 @@ class AntigravityAgentAdapter(CodingAgentAdapter):
             )
 
             full_prompt = " ".join(_compose_agy_prompt(request).splitlines()).strip()
+            base_bin = [sys.executable, self._binary_path] if self._binary_path.lower().endswith(".py") else [self._binary_path]
             cmd: list[str] = [
-                self._binary_path,
+                *base_bin,
                 "--output-format",
                 "json",
                 "--mode",
@@ -402,6 +409,8 @@ class AntigravityAgentAdapter(CodingAgentAdapter):
                 "--add-dir",
                 str(temp_ws),
             ]
+            if request.execution_mode == ExecutionMode.WORKSPACE_WRITE:
+                cmd.append("--dangerously-skip-permissions")
             if safe_model:
                 cmd.extend(["--model", safe_model])
             if safe_effort:
@@ -433,12 +442,14 @@ class AntigravityAgentAdapter(CodingAgentAdapter):
             try:
                 proc = subprocess.run(
                     cmd,
+                    stdin=subprocess.DEVNULL,
                     cwd=cwd,
                     env=env,
                     capture_output=True,
                     text=True,
                     shell=False,
                     check=False,
+                    timeout=120,
                 )
             except (FileNotFoundError, OSError) as exc:
                 raise RuntimeError(

@@ -174,6 +174,7 @@ def build_dashboard_context(
 
     work_items = []
     allowed_map: dict[int, tuple[str, ...]] = {}
+    pr_reviews: dict[int, dict[str, Any]] = {}
     approvals = []
     runs = []
     tasks = []
@@ -186,6 +187,18 @@ def build_dashboard_context(
             allowed_map[item.id] = tuple(
                 str(s) for s in wi_svc.allowed_transitions_for(item.status, actor=ActorType.HUMAN)
             )
+
+        try:
+            from app.services.worktrees import WorktreeService
+            wt_svc = WorktreeService(conn, settings)
+            for item in work_items:
+                if item.branch_name and str(item.status) not in ("DONE", "ABANDONED"):
+                    try:
+                        pr_reviews[item.id] = wt_svc.get_worktree_diff(item.id)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         raw_approvals = ApprovalService(
             conn,
             max_payload_bytes=settings.trace_payload_max_bytes,
@@ -200,6 +213,23 @@ def build_dashboard_context(
             focused.id, limit=20
         )
         tasks = TaskService(conn).list_tasks(focused.id)
+
+        # Index plans by work item
+        wi_plans: dict[int, dict[str, Any]] = {}
+        for ap in approvals:
+            if ap.work_item_id and ap.proposal_type == "propose_plan":
+                cur = wi_plans.get(ap.work_item_id, {})
+                if ap.status == "PENDING":
+                    cur["pending_plan"] = ap
+                elif ap.status == "APPROVED":
+                    cur["approved_plan"] = ap
+                wi_plans[ap.work_item_id] = cur
+
+        # Index latest run by work item
+        wi_runs: dict[int, Any] = {}
+        for r in runs:
+            if r.work_item_id and r.work_item_id not in wi_runs:
+                wi_runs[r.work_item_id] = r
 
         # Dynamically include BriefingService once Stage 6 module is present
         try:
@@ -223,6 +253,12 @@ def build_dashboard_context(
         "runs": runs,
         "tasks": tasks,
         "briefing": briefing,
+        "pr_reviews": pr_reviews,
+        "wi_plans": wi_plans if focused is not None else {},
+        "wi_runs": wi_runs if focused is not None else {},
+        "settings": settings,
+        "code_root": str(settings.code_root or ""),
+        "vault_root": str(settings.vault_root or ""),
         "pending_approvals_count": pending_approvals_count,
         "open_tasks_count": open_tasks_count,
         "active_runs_count": active_runs_count,

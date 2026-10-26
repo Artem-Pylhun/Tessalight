@@ -32,15 +32,18 @@ class WorkItemRepository:
         status: WorkItemStatus = WorkItemStatus.BACKLOG,
         branch_name: str | None = None,
         worktree_path: str | None = None,
+        pinned_files: list[str] | tuple[str, ...] | None = None,
     ) -> WorkItem:
         now = utc_now_iso()
+        import json
+        clean_pinned = [str(p).strip() for p in (pinned_files or []) if str(p).strip()]
         cur = self._conn.execute(
             """
             INSERT INTO work_items (
                 project_id, title, slug, description, kind, status,
-                branch_name, worktree_path, created_at, updated_at
+                branch_name, worktree_path, pinned_files, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 project_id,
@@ -51,6 +54,7 @@ class WorkItemRepository:
                 str(status),
                 branch_name,
                 worktree_path,
+                json.dumps(clean_pinned),
                 now,
                 now,
             ),
@@ -113,6 +117,26 @@ class WorkItemRepository:
             WHERE id = ?
             """,
             (branch_name, worktree_path, now, work_item_id),
+        )
+        if cur.rowcount == 0:
+            return None
+        return self.get_by_id(work_item_id)
+
+    def update_pinned_files(
+        self,
+        work_item_id: int,
+        pinned_files: list[str] | tuple[str, ...],
+    ) -> WorkItem | None:
+        now = utc_now_iso()
+        import json
+        clean_pinned = [str(p).strip() for p in pinned_files if str(p).strip()]
+        cur = self._conn.execute(
+            """
+            UPDATE work_items
+            SET pinned_files = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (json.dumps(clean_pinned), now, work_item_id),
         )
         if cur.rowcount == 0:
             return None

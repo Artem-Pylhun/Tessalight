@@ -16,6 +16,7 @@ from app.api import (
     routes_handoffs,
     routes_projects,
     routes_runs,
+    routes_settings,
     routes_tasks,
     routes_work_items,
 )
@@ -184,6 +185,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = False) 
         return JSONResponse(asdict(briefing))
 
     app.include_router(routes_projects.router)
+    app.include_router(routes_settings.router)
     app.include_router(routes_work_items.router)
     app.include_router(routes_runs.router)
     app.include_router(routes_approvals.router)

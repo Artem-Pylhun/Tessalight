@@ -90,9 +90,12 @@ args = sys.argv[1:]
 assert "--print" in args
 assert "--output-format" in args and args[args.index("--output-format") + 1] == "json"
 assert "--sandbox" in args
-assert "--dangerously-skip-permissions" not in args
 
 mode_val = args[args.index("--mode") + 1]
+if mode_val == "accept-edits":
+    assert "--dangerously-skip-permissions" in args
+else:
+    assert "--dangerously-skip-permissions" not in args
 add_dir = Path(args[args.index("--add-dir") + 1])
 plugin_json = add_dir / ".agents" / "plugins" / "tessella-runtime" / "plugin.json"
 mcp_json = add_dir / ".agents" / "plugins" / "tessella-runtime" / "mcp_config.json"
@@ -113,14 +116,6 @@ print(json.dumps({
         encoding="utf-8",
     )
 
-    if sys.platform == "win32":
-        launcher = tmp_path / "fake_agy.cmd"
-        launcher.write_text(f'@"{sys.executable}" "{fake_agy}" %*\n', encoding="utf-8")
-    else:
-        launcher = tmp_path / "fake_agy.sh"
-        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake_agy}" "$@"\n', encoding="utf-8")
-        launcher.chmod(0o755)
-
     repo_cwd = tmp_path / "clean_repo"
     repo_cwd.mkdir()
     vault_dir = tmp_path / "vault"
@@ -129,7 +124,7 @@ print(json.dumps({
     db_file.write_text("", encoding="utf-8")
 
     adapter = AntigravityAgentAdapter(
-        binary_path=str(launcher),
+        binary_path=str(fake_agy),
         effort="high",
         vault_root=vault_dir,
         db_path=db_file,
@@ -248,15 +243,7 @@ else:
         encoding="utf-8",
     )
 
-    if sys.platform == "win32":
-        launcher = tmp_path / "fake_agy_turns.cmd"
-        launcher.write_text(f'@"{sys.executable}" "{fake_agy}" %*\n', encoding="utf-8")
-    else:
-        launcher = tmp_path / "fake_agy_turns.sh"
-        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake_agy}" "$@"\n', encoding="utf-8")
-        launcher.chmod(0o755)
-
-    agy_settings = replace(settings, agy_bin=str(launcher))
+    agy_settings = replace(settings, agy_bin=str(fake_agy))
     app = create_app(agy_settings)
     client = TestClient(app, base_url=f"http://127.0.0.1:{agy_settings.port}")
     client.get("/")

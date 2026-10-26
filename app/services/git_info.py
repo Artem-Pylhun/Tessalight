@@ -40,6 +40,9 @@ class GitRepoSnapshot:
     dirty_files: list[str] = field(default_factory=list)
     recent_commits: list[GitCommitSummary] = field(default_factory=list)
     worktrees: list[GitWorktreeEntry] = field(default_factory=list)
+    upstream_branch: str = ""
+    behind_upstream: int = 0
+    ahead_upstream: int = 0
     error: str | None = None
 
 
@@ -81,7 +84,13 @@ def _extract_git_subcommand(args: Sequence[str]) -> tuple[str, tuple[str, ...]]:
     return "", ()
 
 
-def assert_safe_git_args(args: Sequence[str]) -> list[str]:
+def assert_safe_git_args(
+    args: Sequence[str],
+    *,
+    allow_human_merge: bool = False,
+    allow_safe_branch_delete: bool = False,
+    allow_human_push: bool = False,
+) -> list[str]:
     """Enforce AGENTS.md Git safety rules prior to subprocess invocation."""
     if isinstance(args, (str, bytes)) or not args:
         raise SecurityViolationError("Git arguments must be a non-empty sequence of strings.")
@@ -90,16 +99,32 @@ def assert_safe_git_args(args: Sequence[str]) -> list[str]:
     subcmd, rest = _extract_git_subcommand(arg_list)
 
     if subcmd in FORBIDDEN_GIT_SUBCOMMANDS:
-        raise SecurityViolationError(
-            f"Forbidden Git subcommand {subcmd!r}: Tessella never merges, rebases, or pushes."
-        )
+        if subcmd == "merge" and allow_human_merge:
+            # Human-authorized merge: permit git merge with safe arguments (rebase remains permanently forbidden)
+            pass
+        elif subcmd == "push" and allow_human_push:
+            # Human-authorized push: permit safe push without force
+            for token in rest:
+                if token in ("--force", "-f", "--force-with-lease") or token.startswith(("-f", "+")):
+                    raise SecurityViolationError(
+                        "Forbidden destructive force push. Only standard non-force pushes are allowed."
+                    )
+        else:
+            raise SecurityViolationError(
+                f"Forbidden Git subcommand {subcmd!r}: Tessella never merges, rebases, or pushes without explicit human confirmation."
+            )
 
     if subcmd == "branch":
         for token in rest:
-            if token in ("-d", "-D", "--delete") or token.startswith(("-d", "-D")):
+            if token == "-D" or token.startswith("-D"):
                 raise SecurityViolationError(
-                    "Forbidden destructive Git branch deletion."
+                    "Forbidden destructive Git branch deletion (-D). Only safe deletion (-d) after verified merge is allowed."
                 )
+            if token in ("-d", "--delete") or token.startswith(("-d", "--delete")):
+                if not allow_safe_branch_delete:
+                    raise SecurityViolationError(
+                        "Forbidden Git branch deletion: must be explicitly human-authorized."
+                    )
 
     if subcmd == "reset" and "--hard" in rest:
         raise SecurityViolationError("Forbidden destructive 'git reset --hard'.")
@@ -110,9 +135,21 @@ def assert_safe_git_args(args: Sequence[str]) -> list[str]:
     return arg_list
 
 
-def run_git(repo_path: Path, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+def run_git(
+    repo_path: Path,
+    args: Sequence[str],
+    *,
+    allow_human_merge: bool = False,
+    allow_safe_branch_delete: bool = False,
+    allow_human_push: bool = False,
+) -> subprocess.CompletedProcess[str]:
     """Run a validated Git command with shell=False and fixed argument array."""
-    safe_args = assert_safe_git_args(args)
+    safe_args = assert_safe_git_args(
+        args,
+        allow_human_merge=allow_human_merge,
+        allow_safe_branch_delete=allow_safe_branch_delete,
+        allow_human_push=allow_human_push,
+    )
     return subprocess.run(
         ["git", *safe_args],
         cwd=str(repo_path),
@@ -217,6 +254,26 @@ def inspect_git_repo(repo_path: Path, *, max_commits: int = 5) -> GitRepoSnapsho
     wt_res = run_git(resolved, ["worktree", "list", "--porcelain"])
     worktrees = _parse_worktree_porcelain(wt_res.stdout) if wt_res.returncode == 0 else []
 
+    upstream_branch = ""
+    behind_upstream = 0
+    ahead_upstream = 0
+    if branch and branch != "DETACHED":
+        up_res = run_git(resolved, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+        if up_res.returncode == 0 and up_res.stdout.strip():
+            upstream_branch = up_res.stdout.strip()
+            rev_res = run_git(
+                resolved,
+                ["rev-list", "--left-right", "--count", f"HEAD...{upstream_branch}"],
+            )
+            if rev_res.returncode == 0 and rev_res.stdout.strip():
+                parts = rev_res.stdout.strip().split()
+                if len(parts) >= 2:
+                    try:
+                        ahead_upstream = int(parts[0])
+                        behind_upstream = int(parts[1])
+                    except ValueError:
+                        pass
+
     return GitRepoSnapshot(
         available=True,
         repo_path=str(resolved),
@@ -227,6 +284,9 @@ def inspect_git_repo(repo_path: Path, *, max_commits: int = 5) -> GitRepoSnapsho
         dirty_files=dirty_lines,
         recent_commits=commits,
         worktrees=worktrees,
+        upstream_branch=upstream_branch,
+        behind_upstream=behind_upstream,
+        ahead_upstream=ahead_upstream,
     )
 
 

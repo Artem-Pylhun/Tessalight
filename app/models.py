@@ -180,9 +180,19 @@ class WorkItem:
     worktree_path: str | None
     created_at: str
     updated_at: str
+    pinned_files: tuple[str, ...] = ()
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> WorkItem:
+        raw_pinned = "[]"
+        if "pinned_files" in row.keys() and row["pinned_files"] is not None:
+            raw_pinned = str(row["pinned_files"])
+        try:
+            import json
+            parsed_pinned = tuple(str(x).strip() for x in json.loads(raw_pinned) if str(x).strip())
+        except Exception:
+            parsed_pinned = ()
+
         return cls(
             id=int(row["id"]),
             project_id=int(row["project_id"]),
@@ -195,6 +205,7 @@ class WorkItem:
             worktree_path=str(row["worktree_path"]) if row["worktree_path"] is not None else None,
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
+            pinned_files=parsed_pinned,
         )
 
 

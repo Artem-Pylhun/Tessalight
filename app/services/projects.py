@@ -273,3 +273,76 @@ class ProjectService:
             created_ids.append(ap.id)
 
         return created_ids
+
+    def scan_and_propose_obsidian_docs(
+        self,
+        project_id: int,
+    ) -> tuple[Any, list[int]]:
+        """Run universal codebase scanner on the project repository and propose structured Obsidian notes."""
+        from app.services.scanner import ObsidianNoteGenerator, UniversalScanEngine
+
+        project = self.get_project(project_id)
+        repo_path = self.resolve_project_repo(project)
+        topology = UniversalScanEngine().scan(repo_path, project.name)
+
+        if self._settings.vault_root is None:
+            raise ValidationError("VAULT_ROOT is not configured; cannot propose Obsidian notes.")
+
+        obs_prefix = project.obsidian_path.strip() or f"Projects/{project.name}"
+        if obs_prefix.startswith(("$VAULT_ROOT", "${VAULT_ROOT}")):
+            resolved_f = self._settings.resolve_obsidian_folder(obs_prefix)
+            if resolved_f is not None:
+                obs_prefix = resolved_f.relative_to(self._settings.vault_root.expanduser().resolve()).as_posix()
+
+        notes = ObsidianNoteGenerator().generate_notes(topology, obs_prefix)
+
+        from app.models import ApprovalStatus, ProposalType
+        from app.services.approvals import ApprovalService
+        from app.services.obsidian import validate_relative_markdown_path
+        import hashlib
+
+        approvals_svc = ApprovalService(
+            self._conn,
+            max_payload_bytes=self._settings.trace_payload_max_bytes,
+            vault_root=self._settings.vault_root,
+        )
+        existing_pending = {
+            ap.payload_json
+            for ap in approvals_svc.list_approvals(project.id, status=ApprovalStatus.PENDING)
+        }
+        vault_root = self._settings.vault_root.expanduser().resolve()
+        created_ids: list[int] = []
+
+        note_categories = {
+            "Overview.md": "overview",
+            "Decisions.md": "decision",
+            "Findings.md": "finding",
+        }
+
+        for rel_raw, body in notes.items():
+            clean_rel = validate_relative_markdown_path(rel_raw)
+            target_file = (vault_root / clean_rel).resolve()
+            expected_sha = (
+                hashlib.sha256(target_file.read_bytes()).hexdigest()
+                if target_file.exists() and target_file.is_file()
+                else ""
+            )
+            if any(f'"{clean_rel}"' in raw_p for raw_p in existing_pending):
+                continue
+
+            file_stem = Path(clean_rel).name
+            cat = note_categories.get(file_stem, "overview")
+            ap = approvals_svc.propose(
+                project_id=project.id,
+                proposal_type=ProposalType.WRITE_OBSIDIAN_NOTE,
+                payload={
+                    "rel_path": clean_rel,
+                    "content": body,
+                    "expected_sha256": expected_sha,
+                    "note_type": cat,
+                    "title": f"{project.name} — {file_stem[:-3]}",
+                },
+            )
+            created_ids.append(ap.id)
+
+        return topology, created_ids

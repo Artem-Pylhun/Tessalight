@@ -3,11 +3,11 @@
     <h2>Approval Queue</h2>
     <span class="section-sub">Human gate before tasks, plans, or Obsidian notes are written</span>
   </div>
-  <span class="count-pill {% if pending_approvals_count %}pill-warn{% endif %}">{{ approvals | length }}</span>
+  <span class="count-pill {% if pending_approvals_count %}pill-warn{% endif %}">{{ pending_approvals_count }}</span>
 </div>
 
 <ul class="item-list">
-  {% for ap in approvals %}
+  {% for ap in approvals if ap.status == 'PENDING' %}
   <li class="approval-card status-card-{{ ap.status | lower }}" id="approval-{{ ap.id }}">
     <div class="approval-header">
       <div class="approval-title-group">
@@ -75,7 +75,6 @@
     <div class="meta"><code>{{ ap.payload_json }}</code></div>
     {% endif %}
 
-    {% if ap.status == 'PENDING' %}
     <div class="approval-actions-box">
       {% if ap.proposal_type in ('write_obsidian_note', 'append_obsidian_note') %}
       <details class="edit-drawer">
@@ -96,9 +95,52 @@
         </form>
       </div>
     </div>
-    {% endif %}
   </li>
   {% else %}
-  <li class="empty-hint">No proposals in queue.</li>
+  <li class="empty-hint">&#10004; No pending proposals in queue.</li>
   {% endfor %}
 </ul>
+
+{% set decided_count = (approvals | length) - pending_approvals_count %}
+{% if decided_count > 0 %}
+<details class="approval-history-drawer" style="margin-top: 1rem; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.5rem 0.75rem; background: rgba(15, 23, 42, 0.35);">
+  <summary style="cursor: pointer; font-size: 0.8rem; font-weight: 500; color: var(--muted); user-select: none;">
+    &#128220; Decided History ({{ decided_count }} resolved decisions)
+  </summary>
+  <ul class="item-list" style="margin-top: 0.55rem;">
+    {% for ap in approvals if ap.status != 'PENDING' %}
+    <li class="approval-card status-card-{{ ap.status | lower }}" style="opacity: 0.82; margin-bottom: 0.4rem;">
+      <div class="approval-header">
+        <div class="approval-title-group">
+          <span class="wi-id">#{{ ap.id }}</span>
+          <strong>{{ ap.proposal_type }}</strong>
+          <span class="tag tag-{{ ap.status|lower }}">{{ ap.status }}</span>
+        </div>
+        {% if ap.reviewer_note %}
+        <span class="muted" style="font-size: 0.78rem;">Reviewer: {{ ap.reviewer_note }}</span>
+        {% endif %}
+      </div>
+      {% if ap.payload.title is defined %}
+      <div class="meta"><strong>{{ ap.payload.title }}</strong></div>
+      {% elif ap.payload.rel_path is defined %}
+      <div class="meta"><code>{{ ap.payload.rel_path }}</code></div>
+      {% endif %}
+      {% if ap.status == 'APPROVED' and ap.proposal_type == 'propose_plan' and ap.work_item_id %}
+      <div style="margin-top: 0.4rem;">
+        <form method="post" action="/work-items/{{ ap.work_item_id }}/implement-plan" hx-post="/work-items/{{ ap.work_item_id }}/implement-plan" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals">
+          <button type="submit" class="btn-small btn-primary" title="Launch coding agent to implement approved plan">&#9889; Implement Plan</button>
+        </form>
+      </div>
+      {% endif %}
+      {% if ap.status == 'APPROVED' and ap.payload.rel_path is defined and 'Handoff' in ap.payload.rel_path %}
+      <div style="margin-top: 0.4rem;">
+        <form method="post" action="/handoffs/{{ ap.id }}/sync-repo" hx-post="/handoffs/{{ ap.id }}/sync-repo" hx-target="#approvals-panel" hx-swap="innerHTML">
+          <button type="submit" class="btn-small btn-secondary" title="Mirror this handoff note into docs/handoffs/ in the repository for Git teammates">&#128196; Sync to Repo docs/handoffs</button>
+        </form>
+      </div>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}

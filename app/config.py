@@ -92,6 +92,62 @@ def expand_configured_path(
     return Path(expanded).expanduser().resolve()
 
 
+def load_dotenv(path: Path | None = None) -> None:
+    """Lightweight .env loader (standard library only) that does not overwrite existing os.environ."""
+    candidates = (
+        [path]
+        if path is not None
+        else [
+            Path.cwd() / ".env",
+            Path(__file__).resolve().parent.parent / ".env",
+            Path.home() / ".tessella" / ".env",
+        ]
+    )
+    for candidate in candidates:
+        if candidate and candidate.exists() and candidate.is_file():
+            try:
+                for line in candidate.read_text(encoding="utf-8").splitlines():
+                    trimmed = line.strip()
+                    if not trimmed or trimmed.startswith("#") or "=" not in trimmed:
+                        continue
+                    key, val = trimmed.split("=", 1)
+                    key = key.strip()
+                    val = val.strip().strip("'\"")
+                    if key and key not in os.environ:
+                        os.environ[key] = val
+            except Exception:
+                pass
+
+
+def update_env_file(updates: dict[str, str], path: Path | None = None) -> Path:
+    """Deterministically update or append environment variables to .env and os.environ."""
+    target_path = path or (Path.cwd() / ".env")
+    lines: list[str] = []
+    existing_keys: set[str] = set()
+
+    if target_path.exists() and target_path.is_file():
+        for line in target_path.read_text(encoding="utf-8").splitlines():
+            trimmed = line.strip()
+            if trimmed and not trimmed.startswith("#") and "=" in trimmed:
+                k, _ = trimmed.split("=", 1)
+                k = k.strip()
+                if k in updates:
+                    lines.append(f"{k}={updates[k]}")
+                    existing_keys.add(k)
+                    continue
+            lines.append(line)
+
+    for k, v in updates.items():
+        if k not in existing_keys:
+            lines.append(f"{k}={v}")
+        os.environ[k] = v
+
+    content = "\n".join(lines).strip() + "\n"
+    target_path.write_text(content, encoding="utf-8")
+    return target_path
+
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Application settings resolved from environment or explicit overrides."""
@@ -144,6 +200,8 @@ class Settings:
         agy_effort: str | None = None,
         max_concurrent_runs: int | None = None,
     ) -> Settings:
+        load_dotenv()
+
         env_data = os.environ.get("TESSELLA_DATA_DIR")
         resolved_data_dir = (
             data_dir
@@ -171,6 +229,10 @@ class Settings:
             if code_root is not None
             else (Path(env_code).expanduser().resolve() if env_code else None)
         )
+        if resolved_code_root is None:
+            cwd_parent = Path.cwd().parent
+            if (cwd_parent / "Tessalight").exists():
+                resolved_code_root = cwd_parent.resolve()
 
         env_vault = os.environ.get("VAULT_ROOT") or os.environ.get("TESSELLA_VAULT_ROOT")
         resolved_vault_root = (
@@ -178,6 +240,10 @@ class Settings:
             if vault_root is not None
             else (Path(env_vault).expanduser().resolve() if env_vault else None)
         )
+        if resolved_vault_root is None:
+            fallback_vault = Path(r"S:\Coding")
+            if fallback_vault.exists():
+                resolved_vault_root = fallback_vault.resolve()
 
         resolved_host = host if host is not None else os.environ.get("TESSELLA_HOST", "127.0.0.1")
         resolved_port = port if port is not None else int(os.environ.get("TESSELLA_PORT", "8780"))

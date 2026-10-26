@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import json
+from pathlib import Path
 import re
 import sqlite3
 from typing import Any
@@ -383,3 +385,21 @@ class HandoffService:
                 error_message=err_msg,
             )
             raise
+
+    def sync_approved_handoff_to_repo(self, approval_id: int) -> Path:
+        """Write an approved handoff note into the project's repository under docs/handoffs/."""
+        ap = self._approvals.get_approval(approval_id)
+        if ap.status != "APPROVED":
+            raise ValidationError(f"Approval {approval_id} is not APPROVED.")
+        payload = json.loads(ap.payload_json)
+        content = payload.get("content", "")
+        rel_path = payload.get("rel_path", "")
+        filename = Path(rel_path).name or f"handoff-{ap.id}.md"
+
+        project = self._projects.get_project(ap.project_id)
+        repo_path = self._projects.resolve_project_repo(project)
+        target_dir = repo_path / "docs" / "handoffs"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target_file = target_dir / filename
+        target_file.write_text(content, encoding="utf-8")
+        return target_file

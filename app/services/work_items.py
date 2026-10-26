@@ -125,6 +125,28 @@ class WorkItemService:
             )
         return item
 
+    def pin_file(self, work_item_id: int, file_path: str) -> WorkItem:
+        item = self.get_work_item(work_item_id)
+        cleaned = file_path.strip().replace("\\", "/").lstrip("/")
+        if not cleaned:
+            raise ValidationError("File path cannot be empty.")
+        if ".." in cleaned:
+            raise ValidationError("Path traversal is forbidden.")
+        cur = list(item.pinned_files)
+        if cleaned not in cur:
+            cur.append(cleaned)
+        updated = self._repo.update_pinned_files(work_item_id, cur)
+        assert updated is not None
+        return updated
+
+    def unpin_file(self, work_item_id: int, file_path: str) -> WorkItem:
+        item = self.get_work_item(work_item_id)
+        cleaned = file_path.strip().replace("\\", "/").lstrip("/")
+        cur = [f for f in item.pinned_files if f != cleaned]
+        updated = self._repo.update_pinned_files(work_item_id, cur)
+        assert updated is not None
+        return updated
+
     def transition_status(
         self,
         work_item_id: int,

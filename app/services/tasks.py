@@ -51,9 +51,10 @@ class TaskService:
         project_id: int,
         *,
         status: TaskStatus | str | None = None,
+        work_item_id: int | None = None,
     ) -> list[Task]:
         resolved = TaskStatus(str(status)) if status is not None else None
-        return self._repo.list_by_project(project_id, status=resolved)
+        return self._repo.list_by_project(project_id, status=resolved, work_item_id=work_item_id)
 
     def update_task_status(self, task_id: int, status: TaskStatus | str) -> Task:
         try:

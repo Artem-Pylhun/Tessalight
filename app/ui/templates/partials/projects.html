@@ -3,6 +3,10 @@
   <span class="count-pill">{{ projects | length }}</span>
 </div>
 
+<div id="settings-paths-container">
+  {% include "partials/settings_drawer.html" %}
+</div>
+
 <ul class="item-list project-list">
   {% for p in projects %}
   <li class="item-row project-row {% if p.is_focused %}focused{% endif %}">
@@ -23,6 +27,9 @@
         <button type="submit" class="btn-small btn-secondary">Focus</button>
       </form>
       {% else %}
+      <form method="post" action="/projects/{{ p.id }}/scan" hx-post="/projects/{{ p.id }}/scan" hx-target="#approvals-panel" hx-swap="innerHTML" data-refresh-panels="approvals,projects">
+        <button type="submit" class="btn-small btn-secondary" title="Scan codebase components and propose structured Obsidian notes">&#128269; Scan &amp; Seed</button>
+      </form>
       <span class="tag active">Focused</span>
       {% endif %}
     </div>
@@ -42,7 +49,10 @@
       <input type="text" name="alias" placeholder="tessella">
     </label>
     <label>Repo Path
-      <input type="text" name="repo_path" required placeholder="$CODE_ROOT/Tessalight">
+      <div style="display: flex; gap: 0.4rem; align-items: center;">
+        <input type="text" id="reg_repo_path" name="repo_path" required placeholder="$CODE_ROOT/Tessalight" style="flex: 1;">
+        <button type="button" class="btn-small btn-secondary" onclick="browseDirectory('reg_repo_path', 'Select Repository Folder')">&#128193; Browse...</button>
+      </div>
     </label>
     <label>Obsidian Vault Subfolder
       <input type="text" name="obsidian_path" placeholder="Projects/Tessalight">

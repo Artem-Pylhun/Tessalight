@@ -93,6 +93,16 @@ def _migrate_approvals_check_constraint_if_needed(conn: sqlite3.Connection) -> N
         conn.execute("PRAGMA foreign_keys = ON;")
 
 
+def _migrate_work_items_pinned_files_if_needed(conn: sqlite3.Connection) -> None:
+    """Idempotently add pinned_files column to work_items table if missing."""
+    try:
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(work_items);").fetchall()]
+        if cols and "pinned_files" not in cols:
+            conn.execute("ALTER TABLE work_items ADD COLUMN pinned_files TEXT NOT NULL DEFAULT '[]';")
+    except Exception:
+        pass
+
+
 def init_db(target: Path | sqlite3.Connection) -> None:
     """Apply idempotent schema.sql to a database path or open connection."""
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
@@ -101,12 +111,14 @@ def init_db(target: Path | sqlite3.Connection) -> None:
         try:
             conn.executescript(schema_sql)
             _migrate_approvals_check_constraint_if_needed(conn)
+            _migrate_work_items_pinned_files_if_needed(conn)
             _configure_connection(conn)
         finally:
             conn.close()
     else:
         target.executescript(schema_sql)
         _migrate_approvals_check_constraint_if_needed(target)
+        _migrate_work_items_pinned_files_if_needed(target)
         _configure_connection(target)
 
 

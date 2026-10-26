@@ -132,26 +132,58 @@ document.addEventListener("change", async (event) => {
 document.addEventListener("click", async (event) => {
   const originEl = event.target instanceof Element ? event.target.closest("[hx-get]") : null;
   if (!originEl) return;
-  if (originEl.hasAttribute("hx-trigger")) return;
+  const trigger = originEl.getAttribute("hx-trigger") || "";
+  if (trigger.startsWith("every")) return;
+  if (originEl.dataset.loaded === "1" && trigger.includes("once")) return;
+
   const hxGet = originEl.getAttribute("hx-get");
   const hxTarget = originEl.getAttribute("hx-target");
   if (!hxGet || !hxTarget) return;
 
-  event.preventDefault();
   const targetEl = document.querySelector(hxTarget);
   if (!targetEl) return;
 
-  const response = await fetch(hxGet, {
-    method: "GET",
-    credentials: "same-origin",
-    headers: { "HX-Request": "true" },
-  });
+  originEl.dataset.loaded = "1";
+  try {
+    const response = await fetch(hxGet, {
+      method: "GET",
+      credentials: "same-origin",
+      headers: { "HX-Request": "true" },
+    });
 
-  if (response.ok) {
-    targetEl.innerHTML = await response.text();
-    formatTracePayloads(targetEl);
+    if (response.ok) {
+      targetEl.innerHTML = await response.text();
+      formatTracePayloads(targetEl);
+    } else {
+      targetEl.innerHTML = `<div class="toast toast-error">Failed to load diff (${response.status})</div>`;
+    }
+  } catch (_err) {
+    targetEl.innerHTML = `<div class="toast toast-error">Connection error loading diff.</div>`;
   }
 });
+
+window.browseDirectory = function (targetInputId, title) {
+  const url = '/api/browse-folder' + (title ? '?title=' + encodeURIComponent(title) : '');
+  fetch(url, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Accept': 'application/json' },
+  })
+    .then((res) => res.json())
+    .then((data) => {
+      if (data && data.path) {
+        const el = document.getElementById(targetInputId);
+        if (el) {
+          el.value = data.path;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+    })
+    .catch((err) => {
+      console.error('Directory browse failed:', err);
+    });
+};
 
 formatTracePayloads(document);
 

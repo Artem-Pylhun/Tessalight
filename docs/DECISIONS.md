@@ -265,3 +265,45 @@ project setup are ready.
 - **Zero-Dirtiness Runtime MCP Plugin Injection + Native Repo Plugin**: `AntigravityAgentAdapter` stages an ephemeral `.agents/plugins/tessella-runtime/` directory outside the target repository checkout and mounts it via `--add-dir`, exposing `tessella-obsidian` and `tessella-companion` stdio MCP servers to `agy` while keeping `git status --porcelain` clean on `READ_ONLY` runs across any repository. Also shipped a native `.agents/plugins/tessella/` plugin (`plugin.json`, `mcp_config.json`, and `skills/tessella-companion/SKILL.md`) for interactive `agy` self-improvement sessions.
 - **Standalone Chromeless Desktop Window (`tessella app` / `Tessella.bat`)**: Added `app/desktop.py` using pure standard-library process management (`subprocess.Popen(..., shell=False)`) to host the `127.0.0.1:8780` FastAPI + HTMX dashboard inside a dedicated chromeless Microsoft Edge / Chromium `--app=` window with an isolated `--user-data-dir`, automatically shutting down Uvicorn and `RunWorker` when the desktop window closes.
 - **Workspace UI Overhaul & Live Sync**: Upgraded the zero-CDN dashboard UI with a sticky desktop titlebar, one-click active agent switcher (`POST /projects/{id}/adapter` and `tessella project update`), KPI strip, interactive `Tasks` checklist (`/tasks`), syntax-colored unified diff viewer, JSON-formatted trace inspector, error toast notifications, and cross-panel auto-sync.
+
+## 2026-10-26 — Universal Codebase Scanner, 1-Click Plan-Implement Flow, Native Dialogs & Team Sync
+
+**Context:** Users managing real polyglot projects (e.g. C# + Next.js + Local AI / Grok) need instant codebase discovery, native Windows directory selection, seamless plan-to-code iteration with thoughts inspection, and collaborative team Git synchronization.
+
+**Decisions:**
+- **Universal Polyglot Scanner (`app/services/scanner/`)**: Built AST/config detectors for C# (.NET / ASP.NET / Blazor / ports), Node (Next.js / Vite / Tailwind), Python (FastAPI / Django / Flask), Local AI (Ollama / Modelfile / Grok), and Docker Compose. Generates structured Obsidian notes and auto-seeds them into the vault.
+- **Native Windows Folder Dialogs & Environment Setup (`app/services/folder_picker.py`)**: Added native GUI directory selection using Python standard library `tkinter.filedialog.askdirectory` with topmost window focus, enabling visual selection of `CODE_ROOT`, `VAULT_ROOT`, and project repos without touching code.
+- **1-Click Plan &rarr; Review &rarr; Implement Workflow**: Added `POST /work-items/{id}/propose-plan` (runs read-only `plan` workflow prompting `propose_plan`) &rarr; human reviews/edits plan in Approval Queue &rarr; `POST /work-items/{id}/implement-plan` allocates isolated worktree, transitions to `IN_PROGRESS`, and pre-loads approved plan steps into the coding turn.
+- **Model Thoughts & Run Inspector**: Integrated collapsible latest agent output & model thoughts drawer directly on the work item card with one-click navigation to full trace inspection.
+- **Worktree Sync with Main & Conflict Resolution**: Added `sync_worktree_with_main` and `abort_worktree_sync` in `WorktreeService`. Detects unmerged files, provides human or agent conflict resolution, and tracks commits behind default branch.
+- **Team Remote Git Sync**: Enforced human authorization guards (`allow_human_push=True`) while permanently forbidding destructive force pushes (`-f`, `--force`, `+<ref>`). Added 1-click **"🚀 Push Branch"** button in PR review drawer and remote tracking indicators (`origin/<branch>`).
+- **Context Pinning for Tasks**: Added `pinned_files` to `work_items` with auto-migration, allowing users to pin 1–3 critical files. `ContextPacker` automatically resolves, content-caps (8KB), and secret-redacts pinned files, injecting them into the agent's prompt envelope.
+- **Session Handoff Sync to Repository**: Added `sync_approved_handoff_to_repo` allowing 1-click mirroring of approved handoff notes into `docs/handoffs/` for GitHub/GitLab teammate visibility.
+
+**Consequences:**
+- The cockpit supports end-to-end solo and team development with zero external cloud dependencies.
+- Agents operate with laser-focused context on pinned files and approved checklists.
+- Git operations remain strictly safe by default: merges and pushes require explicit human confirmation.
+
+## 2026-10-27 — Isolated Worktree Test Runner, Windows System Tray Companion & Instant Summon Hotkey
+
+**Context:** Users need confidence before human-approving or merging coding agent PRs without having to leave the UI to manually run build/test suites, and need instant zero-friction access to the companion app from any Windows workflow.
+
+**Decisions:**
+- **Automated Worktree Test Runner (`app/services/worktrees.py`, `app/api/routes_work_items.py`)**:
+  - Implemented heuristic test suite auto-detection in `detect_worktree_test_runner`: prioritizes custom `project.test_command`, then scans for `.sln`/`.csproj` (`dotnet test`), `pyproject.toml`/`pytest.ini`/`setup.py` (`uv run pytest`), `package.json` (`npm test`), `Cargo.toml` (`cargo test`), and `go.mod` (`go test ./...`).
+  - Implemented `run_worktree_tests(work_item_id)`: safely executes the detected runner inside the isolated worktree directory via `subprocess.run(shell=False)` with output capped to 50KB, timing captured, and results cached.
+  - Added **"🧪 Run Tests"** action button in the PR review drawer (`partials/work_item_diff.html`). Passed tests render a success banner with expandable stdout/stderr. Failed tests render a detailed failure banner with an immediate **"⚡ Ask Agent to Fix Failing Tests"** button pre-filling `/continue` with the exact failure output.
+- **Pure Standard-Library Windows Tray Companion (`app/tray_windows.py`)**:
+  - Implemented `WindowsTrayCompanion` using pure standard library `ctypes.windll.user32` and `ctypes.windll.shell32` with zero third-party GUI or tray dependencies.
+  - Registers global hotkey `Ctrl+Alt+T` (`RegisterHotKey`) to summon or minimize the Tessella desktop app instantly from anywhere in Windows.
+  - System tray icon provides instant summon, minimize to tray, and clean exit.
+- **Single-Instance Fast Activation & Quick Launcher (`app/desktop.py`, `app/cli.py`, `Tessella-Quick.bat`)**:
+  - `launch_desktop_app()` detects an already running Tessella daemon on `127.0.0.1:8780` and brings the existing window to the foreground via `focus_tessella_window()` instead of crashing on a port bind conflict.
+  - Added `tessella open` CLI command and `Tessella-Quick.bat` desktop shortcut script for instant activation.
+
+**Consequences:**
+- Worktree PR reviews provide 1-click test verification and 1-click failure remediation before any code merges into the default branch.
+- Tessella can run silently in the background and summon instantly with `Ctrl+Alt+T` or `tessella open`.
+- Architecture remains strictly local-first, cost-free, and safe by default with zero new external dependencies.
+
