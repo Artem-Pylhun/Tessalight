@@ -27,7 +27,10 @@
       <span class="muted" style="font-size: 0.75rem;">Path to your Obsidian vault root (e.g. <code>S:\Coding</code>). Vault access is strictly path-jailed.</span>
     </div>
 
-    <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.5rem;">
+    <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-top: 0.5rem; flex-wrap: wrap;">
+      {% if focused_project %}
+      <button type="button" class="btn-small btn-secondary" hx-post="/projects/{{ focused_project.id }}/rules-sync" hx-target="#approvals-panel" hx-swap="innerHTML" title="Compile approved Obsidian decisions into docs/DECISIONS.md &amp; .cursorrules">&#128260; Sync In-Repo Rules</button>
+      {% endif %}
       <button type="submit" class="btn-small btn-primary">&#128190; Save Environment Roots</button>
     </div>
   </form>

@@ -6,9 +6,43 @@
   <span class="count-pill">{{ work_items | length }}</span>
 </div>
 
+<details class="client-intake-details">
+  <summary class="client-intake-summary">
+    <span>📋 Client Feature Intake &amp; Architecture Pre-Planning</span>
+    <span class="muted" style="font-size: 0.75rem; font-weight: normal;">Paste raw client specs &rarr; AI plans first before any worktree/code</span>
+  </summary>
+  <div class="client-intake-body">
+    <form method="post" action="/work-items" hx-post="/work-items" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals">
+      <input type="hidden" name="project_id" value="{{ focused_project.id }}">
+      <div style="display: flex; gap: 0.5rem; margin-bottom: 0.5rem; flex-wrap: wrap;">
+        <input type="text" id="intake-title" name="title" required placeholder="Feature / Request Title (e.g. Stripe Webhook Idempotency & Retry Engine)..." style="flex: 1; min-width: 260px;">
+        <select name="kind">
+          <option value="feature">&#9889; feature (worktree)</option>
+          <option value="bug">&#128027; bug (worktree)</option>
+          <option value="refactor">&#128295; refactor (worktree)</option>
+          <option value="research">&#128300; research (read-only)</option>
+          <option value="docs">&#128196; docs (read-only)</option>
+        </select>
+      </div>
+      <div style="margin-bottom: 0.5rem;">
+        <textarea name="description" class="spec-textarea" placeholder="Paste full client requirements, user stories, architecture constraints, API contracts, or acceptance criteria here..."></textarea>
+      </div>
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+        <div class="muted" style="font-size: 0.75rem;">
+          💡 <strong>Safe Pre-Planning:</strong> Analyzes repo read-only and posts an architectural plan to the Approval Queue. No worktrees or code modified until approved.
+        </div>
+        <div style="display: flex; gap: 0.5rem;">
+          <button type="submit" name="pre_plan" value="0" class="btn-secondary">+ Save to Backlog</button>
+          <button type="submit" name="pre_plan" value="1" class="btn-primary" style="background: linear-gradient(135deg, #0284c7, #6366f1); border-color: #38bdf8;">⚡ Create &amp; Pre-Plan Architecture</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</details>
+
 <form class="inline-form workitem-create-bar" method="post" action="/work-items" hx-post="/work-items" hx-target="#work-items-panel" hx-swap="innerHTML">
   <input type="hidden" name="project_id" value="{{ focused_project.id }}">
-  <input type="text" id="wi-create-title" name="title" required placeholder="New work item title (e.g. Add Antigravity CLI adapter)...">
+  <input type="text" id="wi-create-title" name="title" required placeholder="Quick add work item title (e.g. Add Antigravity CLI adapter)...">
   <button type="button" class="btn-voice-dictation" data-voice-target="#wi-create-title" title="Dictate work item title with voice">&#127908;</button>
   <select name="kind" title="Work item category">
     <option value="feature">&#9889; feature (worktree)</option>
@@ -20,19 +54,51 @@
   <button type="submit" class="btn-primary">+ Add Work Item</button>
 </form>
 
-<ul class="item-list workitem-list">
+<div class="wi-filter-strip">
+  <div class="wi-search-box">
+    <span class="wi-search-icon">&#128269;</span>
+    <input type="text" class="wi-search-input" id="wi-filter-input" placeholder="Filter work items by title, #id, or branch (instant)..." oninput="window.filterWorkItems && window.filterWorkItems(this.value)">
+  </div>
+  <div class="wi-filter-tabs">
+    <button type="button" class="wi-filter-btn active" data-filter="ALL" onclick="window.filterByStatus && window.filterByStatus('ALL', this)">All</button>
+    <button type="button" class="wi-filter-btn" data-filter="BACKLOG" onclick="window.filterByStatus && window.filterByStatus('BACKLOG', this)">Backlog</button>
+    <button type="button" class="wi-filter-btn" data-filter="PLANNING" onclick="window.filterByStatus && window.filterByStatus('PLANNING', this)">Planning</button>
+    <button type="button" class="wi-filter-btn" data-filter="IN_PROGRESS" onclick="window.filterByStatus && window.filterByStatus('IN_PROGRESS', this)">In Progress</button>
+    <button type="button" class="wi-filter-btn" data-filter="READY_FOR_REVIEW" onclick="window.filterByStatus && window.filterByStatus('READY_FOR_REVIEW', this)">Review</button>
+    <button type="button" class="wi-filter-btn" data-filter="DONE" onclick="window.filterByStatus && window.filterByStatus('DONE', this)">Done</button>
+  </div>
+</div>
+
+<ul class="item-list workitem-list" id="workitem-items-list">
   {% for wi in work_items %}
-  <li class="workitem-card status-border-{{ wi.status | lower }}">
+  <li class="workitem-card status-border-{{ wi.status | lower }}" data-status="{{ wi.status }}" data-wi-id="{{ wi.id }}">
     <div class="workitem-main">
       <div class="workitem-title-row">
         <span class="wi-id">#{{ wi.id }}</span>
         <strong class="wi-title">{{ wi.title }}</strong>
         <span class="tag kind-{{ wi.kind }}">{{ wi.kind }}</span>
-        <span class="tag status-{{ wi.status | lower }}">{{ wi.status }}</span>
+        <form class="status-select-form" method="post" action="/work-items/{{ wi.id }}/transition" hx-post="/work-items/{{ wi.id }}/transition" hx-target="#work-items-panel" hx-swap="innerHTML" style="margin: 0; display: inline-flex;">
+          <div class="status-pill status-pill-{{ wi.status | lower }}" title="Click to change ticket status">
+            <span class="status-dot status-dot-{{ wi.status | lower }}"></span>
+            <select name="to_status" class="status-dropdown" onchange="if(this.value){this.form.requestSubmit();}">
+              <option value="" disabled selected>{{ wi.status.replace('_', ' ') | title }}</option>
+              {% for next_state in allowed_transitions.get(wi.id, ()) %}
+              <option value="{{ next_state }}">&rarr; Move to {{ next_state.replace('_', ' ') | title }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </form>
       </div>
 
       {% if wi.description %}
-      <div class="wi-desc">{{ wi.description }}</div>
+      <div class="wi-spec-container" style="margin: 0.45rem 0;">
+        <details class="wi-spec-details" {% if wi.description | length < 250 %}open{% endif %} style="background: rgba(0,0,0,0.22); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0.4rem 0.65rem; font-size: 0.82rem;">
+          <summary style="cursor: pointer; color: var(--text-secondary); font-weight: 600; font-size: 0.76rem; user-select: none;">
+            📋 Client Specification &amp; Requirements
+          </summary>
+          <div style="margin-top: 0.4rem; white-space: pre-wrap; color: var(--text); font-family: inherit; line-height: 1.45;">{{ wi.description }}</div>
+        </details>
+      </div>
       {% endif %}
 
       {% if wi.branch_name %}
@@ -99,6 +165,40 @@
       </div>
       {% endif %}
 
+      {# Granular Step-by-Step Task Checklist #}
+      {% set wi_task_list = wi_tasks.get(wi.id) if wi_tasks is defined else None %}
+      {% if wi_task_list %}
+      {% set done_tasks = wi_task_list | selectattr('status', 'equalto', 'DONE') | list %}
+      <details class="plan-checklist-details" open style="margin: 0.5rem 0; background: rgba(14, 18, 27, 0.7); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0.4rem 0.65rem;">
+        <summary style="cursor: pointer; font-size: 0.78rem; font-weight: 600; color: var(--accent); display: flex; align-items: center; justify-content: space-between; user-select: none;">
+          <span>&#128203; Step-by-Step Implementation Tasks</span>
+          <span class="muted" style="font-size: 0.72rem; font-weight: normal;">{{ done_tasks | length }} / {{ wi_task_list | length }} done</span>
+        </summary>
+        <div style="margin-top: 0.45rem; display: flex; flex-direction: column; gap: 0.35rem;">
+          {% for t in wi_task_list %}
+          <div class="task-step-row" style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.3rem 0.45rem; background: rgba(0,0,0,0.25); border-radius: 4px; font-size: 0.8rem;">
+            <div style="display: flex; align-items: center; gap: 0.45rem; flex: 1;">
+              <form method="post" action="/tasks/{{ t.id }}/toggle" hx-post="/tasks/{{ t.id }}/toggle" hx-target="#work-items-panel" hx-swap="innerHTML" style="margin: 0;">
+                <input type="checkbox" onchange="this.form.requestSubmit()" {% if t.status == 'DONE' %}checked{% endif %} style="cursor: pointer;">
+              </form>
+              <span style="{% if t.status == 'DONE' %}text-decoration: line-through; color: var(--muted);{% else %}color: var(--text);{% endif %} font-weight: 500;">
+                {{ t.title }}
+              </span>
+              {% if t.status == 'IN_PROGRESS' %}
+              <span class="tag tag-commits" style="font-size: 0.7rem;">&#9889; Running</span>
+              {% endif %}
+            </div>
+            {% if t.status != 'DONE' and wi.kind in ('feature', 'bug', 'refactor') %}
+            <form method="post" action="/work-items/{{ wi.id }}/tasks/{{ t.id }}/run" hx-post="/work-items/{{ wi.id }}/tasks/{{ t.id }}/run" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals" style="margin: 0;">
+              <button type="submit" class="btn-small btn-secondary" style="font-size: 0.72rem; padding: 0.15rem 0.45rem;" title="Run only this step with the agent">&#9889; Run Step</button>
+            </form>
+            {% endif %}
+          </div>
+          {% endfor %}
+        </div>
+      </details>
+      {% endif %}
+
       {# Latest Agent Thoughts Drawer #}
       {% set latest_run = wi_runs.get(wi.id) if wi_runs is defined else None %}
       {% if latest_run %}
@@ -162,6 +262,12 @@
         <button type="button" class="btn-voice-dictation" data-voice-target="#coding-prompt-{{ wi.id }}" title="Dictate prompt with voice">&#127908;</button>
         <button type="submit" class="btn-small btn-accent">&#9654; Continue Coding</button>
       </form>
+      <div class="prompt-chips-row">
+        <span class="prompt-chip" onclick="document.getElementById('coding-prompt-{{ wi.id }}').value='Check test coverage and add missing tests'; document.getElementById('coding-prompt-{{ wi.id }}').focus();">🧪 Add Tests</span>
+        <span class="prompt-chip" onclick="document.getElementById('coding-prompt-{{ wi.id }}').value='Refactor and clean up according to project architecture conventions'; document.getElementById('coding-prompt-{{ wi.id }}').focus();">🧹 Refactor</span>
+        <span class="prompt-chip" onclick="document.getElementById('coding-prompt-{{ wi.id }}').value='Review edge cases and error handling'; document.getElementById('coding-prompt-{{ wi.id }}').focus();">🛡️ Edge Cases</span>
+        <span class="prompt-chip" onclick="document.getElementById('coding-prompt-{{ wi.id }}').value='Optimize performance and remove redundancies'; document.getElementById('coding-prompt-{{ wi.id }}').focus();">⚡ Optimize</span>
+      </div>
       {% elif wi.kind in ('research', 'docs') and wi.status not in ('DONE', 'ABANDONED') %}
       <form class="coding-turn-bar" method="post" action="/runs" hx-post="/runs" hx-target="#runs-panel" hx-swap="innerHTML" data-refresh-panels="approvals">
         <input type="hidden" name="project_id" value="{{ focused_project.id }}">
@@ -183,21 +289,46 @@
       </form>
       {% endif %}
 
+      {% if wi.worktree_path and wi.status in ('DONE', 'ABANDONED') %}
+      <form method="post" action="/work-items/{{ wi.id }}/archive-worktree" hx-post="/work-items/{{ wi.id }}/archive-worktree" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs" style="margin: 0;">
+        <button type="submit" class="btn-small btn-secondary" style="border-color: #64748b; color: #94a3b8;" title="Safely remove worktree from disk and archive branch tag">&#129529; Clean Up Worktree</button>
+      </form>
+      {% endif %}
+
       {% if wi.status in ('IN_PROGRESS', 'READY_FOR_REVIEW') %}
       <form method="post" action="/work-items/{{ wi.id }}/handoff" hx-post="/work-items/{{ wi.id }}/handoff" hx-target="#approvals-panel" hx-swap="innerHTML" data-refresh-panels="runs,work-items">
         <button type="submit" class="btn-small btn-warn">Handoff</button>
       </form>
       {% endif %}
-
-      {% for next_state in allowed_transitions.get(wi.id, ()) %}
-      <form method="post" action="/work-items/{{ wi.id }}/transition" hx-post="/work-items/{{ wi.id }}/transition" hx-target="#work-items-panel" hx-swap="innerHTML">
-        <input type="hidden" name="to_status" value="{{ next_state }}">
-        <button type="submit" class="btn-small btn-ghost-border">&rarr; {{ next_state }}</button>
-      </form>
-      {% endfor %}
     </div>
   </li>
   {% else %}
   <li class="empty-hint">No work items yet. Create a feature, bug, or refactor above to start an isolated coding branch.</li>
   {% endfor %}
 </ul>
+
+<script>
+  window.filterWorkItems = function(query) {
+    var q = (query || '').toLowerCase().trim();
+    var cards = document.querySelectorAll('.workitem-card');
+    cards.forEach(function(card) {
+      var text = card.textContent.toLowerCase();
+      var match = !q || text.indexOf(q) !== -1;
+      card.style.display = match ? '' : 'none';
+    });
+  };
+
+  window.filterByStatus = function(status, btn) {
+    document.querySelectorAll('.wi-filter-btn').forEach(function(b) { b.classList.remove('active'); });
+    if (btn) btn.classList.add('active');
+    var cards = document.querySelectorAll('.workitem-card');
+    cards.forEach(function(card) {
+      if (status === 'ALL') {
+        card.style.display = '';
+      } else {
+        var cardStatus = (card.getAttribute('data-status') || '').toUpperCase();
+        card.style.display = (cardStatus === status) ? '' : 'none';
+      }
+    });
+  };
+</script>

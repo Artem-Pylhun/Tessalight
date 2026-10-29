@@ -231,6 +231,12 @@ def build_dashboard_context(
             if r.work_item_id and r.work_item_id not in wi_runs:
                 wi_runs[r.work_item_id] = r
 
+        # Index tasks by work item
+        wi_tasks: dict[int, list[Any]] = {}
+        for t in tasks:
+            if t.work_item_id:
+                wi_tasks.setdefault(t.work_item_id, []).append(t)
+
         # Dynamically include BriefingService once Stage 6 module is present
         try:
             from app.services.briefing import BriefingService
@@ -256,6 +262,7 @@ def build_dashboard_context(
         "pr_reviews": pr_reviews,
         "wi_plans": wi_plans if focused is not None else {},
         "wi_runs": wi_runs if focused is not None else {},
+        "wi_tasks": wi_tasks if focused is not None else {},
         "settings": settings,
         "code_root": str(settings.code_root or ""),
         "vault_root": str(settings.vault_root or ""),

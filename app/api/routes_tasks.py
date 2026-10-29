@@ -42,9 +42,11 @@ def list_tasks(
     tasks = TaskService(conn).list_tasks(resolved_project_id)
     if is_htmx(request):
         ctx = build_dashboard_context(conn, settings)
+        target = request.headers.get("HX-Target", "")
+        template_name = "partials/work_items.html" if "work-items" in target else "partials/tasks.html"
         return templates.TemplateResponse(
             request=request,
-            name="partials/tasks.html",
+            name=template_name,
             context=ctx,
         )
     return JSONResponse([asdict(t) for t in tasks])
@@ -80,9 +82,11 @@ async def create_task(
 
     if is_htmx(request):
         ctx = build_dashboard_context(conn, settings)
+        target = request.headers.get("HX-Target", "")
+        template_name = "partials/work_items.html" if "work-items" in target else "partials/tasks.html"
         return templates.TemplateResponse(
             request=request,
-            name="partials/tasks.html",
+            name=template_name,
             context=ctx,
         )
     if wants_json(request):
@@ -104,9 +108,11 @@ def toggle_task(
 
     if is_htmx(request):
         ctx = build_dashboard_context(conn, settings)
+        target = request.headers.get("HX-Target", "")
+        template_name = "partials/work_items.html" if "work-items" in target else "partials/tasks.html"
         return templates.TemplateResponse(
             request=request,
-            name="partials/tasks.html",
+            name=template_name,
             context=ctx,
         )
     if wants_json(request):

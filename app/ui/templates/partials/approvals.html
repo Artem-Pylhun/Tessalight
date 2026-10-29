@@ -3,7 +3,14 @@
     <h2>Approval Queue</h2>
     <span class="section-sub">Human gate before tasks, plans, or Obsidian notes are written</span>
   </div>
-  <span class="count-pill {% if pending_approvals_count %}pill-warn{% endif %}">{{ pending_approvals_count }}</span>
+  <div style="display: flex; gap: 0.5rem; align-items: center;">
+    {% if focused_project %}
+    <form method="post" action="/projects/{{ focused_project.id }}/rules-sync" hx-post="/projects/{{ focused_project.id }}/rules-sync" hx-target="#approvals-panel" hx-swap="innerHTML" style="margin: 0;">
+      <button type="submit" class="btn-small btn-secondary" title="Sync approved decisions &amp; architecture into docs/DECISIONS.md, .cursorrules &amp; AGENTS.md">&#128260; Sync to In-Repo Rules</button>
+    </form>
+    {% endif %}
+    <span class="count-pill {% if pending_approvals_count %}pill-warn{% endif %}">{{ pending_approvals_count }}</span>
+  </div>
 </div>
 
 <ul class="item-list">

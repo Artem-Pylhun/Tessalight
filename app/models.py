@@ -450,4 +450,29 @@ class Approval:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class PRReviewComment:
+    id: int
+    work_item_id: int
+    file_path: str
+    line_number: int
+    diff_side: str
+    comment_text: str
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> PRReviewComment:
+        return cls(
+            id=int(row["id"]),
+            work_item_id=int(row["work_item_id"]),
+            file_path=str(row["file_path"]),
+            line_number=int(row["line_number"]),
+            diff_side=str(row["diff_side"]),
+            comment_text=str(row["comment_text"]),
+            created_at=str(row["created_at"]),
+            updated_at=str(row["updated_at"]),
+        )
+
+
 JsonDict = dict[str, Any]

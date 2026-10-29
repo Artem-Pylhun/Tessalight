@@ -20,6 +20,13 @@
         <span class="tag muted" title="Not yet pushed to remote">&#9729; Local only</span>
         {% endif %}
       {% endif %}
+      {% if diff_data.last_audit_result %}
+        {% if diff_data.last_audit_result.clean %}
+        <span class="tag tag-clean" title="All dependencies audited and secure">&#10004; Dependencies Secure</span>
+        {% else %}
+        <span class="tag tag-dirty" title="Vulnerabilities or outdated packages detected">&#9888; {{ diff_data.last_audit_result.vulnerabilities | length }} Vulnerability item(s)</span>
+        {% endif %}
+      {% endif %}
       {% if diff_data.can_merge %}
       <span class="tag tag-mergeable">&#10004; Mergeable without conflicts</span>
       {% elif diff_data.has_active_conflict or diff_data.review.has_potential_conflicts %}
@@ -30,16 +37,32 @@
     </div>
 
     <div class="pr-action-buttons" style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
-      {% if diff_data.worktree_path and not diff_data.review.is_merged_into_default and not diff_data.has_active_conflict %}
-      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/run-tests" hx-post="/work-items/{{ diff_data.work_item_id }}/run-tests" hx-target="#work-item-diff-{{ diff_data.work_item_id }}" hx-swap="innerHTML" hx-indicator="#test-runner-indicator-{{ diff_data.work_item_id }}">
-        <button type="submit" class="btn-small btn-secondary" title="Execute automated test suite inside this isolated worktree">&#129514; Run Tests{% if diff_data.detected_test_command %} (<code>{{ diff_data.detected_test_command }}</code>){% endif %}</button>
-      </form>
+      {% if diff_data.worktree_path and not diff_data.has_active_conflict %}
+      <div style="display: flex; gap: 0.25rem;">
+        <form method="post" action="/work-items/{{ diff_data.work_item_id }}/run-tests" hx-post="/work-items/{{ diff_data.work_item_id }}/run-tests" hx-target="#work-item-diff-{{ diff_data.work_item_id }}" hx-swap="innerHTML" hx-indicator="#test-runner-indicator-{{ diff_data.work_item_id }}">
+          <button type="submit" class="btn-small btn-secondary" title="Execute automated test suite inside this isolated worktree">&#129514; Run Tests{% if diff_data.detected_test_command %} (<code>{{ diff_data.detected_test_command }}</code>){% endif %}</button>
+        </form>
+        <button type="button" class="btn-small btn-secondary" onclick="window.startWorktreeTestStream({{ diff_data.work_item_id }})" title="Stream live test output via SSE in real time">&#9889; Stream Live</button>
+      </div>
       <form method="post" action="/work-items/{{ diff_data.work_item_id }}/sync-main" hx-post="/work-items/{{ diff_data.work_item_id }}/sync-main" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals">
         <button type="submit" class="btn-small btn-secondary" title="Merge latest commits from {{ diff_data.default_branch }} into this worktree">&#128259; Sync with {{ diff_data.default_branch }}{% if diff_data.behind_commits %} ({{ diff_data.behind_commits }} behind){% endif %}</button>
       </form>
       <form method="post" action="/work-items/{{ diff_data.work_item_id }}/push-remote" hx-post="/work-items/{{ diff_data.work_item_id }}/push-remote" hx-target="#work-items-panel" hx-swap="innerHTML" onsubmit="return confirm('Push {{ diff_data.branch_name }} to origin for team review?');">
         <button type="submit" class="btn-small btn-secondary" title="Safely push this branch to remote origin">&#128640; Push Branch</button>
       </form>
+      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/audit-dependencies" hx-post="/work-items/{{ diff_data.work_item_id }}/audit-dependencies" hx-target="#work-item-diff-{{ diff_data.work_item_id }}" hx-swap="innerHTML" hx-indicator="#security-scanner-indicator-{{ diff_data.work_item_id }}">
+        <button type="submit" class="btn-small btn-secondary" title="Execute local dependency vulnerability health audit">&#128737;&#65039; Audit Dependencies</button>
+      </form>
+      {% if not diff_data.review.is_clean %}
+      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/discard-changes" hx-post="/work-items/{{ diff_data.work_item_id }}/discard-changes" hx-target="#pr-drawer-body-{{ diff_data.work_item_id }}" hx-swap="innerHTML" onsubmit="return confirm('Discard all uncommitted changes in this worktree?');">
+        <button type="submit" class="btn-small btn-warn" title="Discard uncommitted file changes in this worktree">&#129529; Discard Dirty</button>
+      </form>
+      {% endif %}
+      {% if diff_data.review.ahead_commits and diff_data.review.ahead_commits > 0 %}
+      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/undo-commit" hx-post="/work-items/{{ diff_data.work_item_id }}/undo-commit" hx-target="#pr-drawer-body-{{ diff_data.work_item_id }}" hx-swap="innerHTML" onsubmit="return confirm('Revert the last commit on this branch?');">
+        <button type="submit" class="btn-small btn-secondary" title="Revert the latest commit on this worktree branch">&#9194; Undo Last Commit</button>
+      </form>
+      {% endif %}
       {% endif %}
 
       {% if diff_data.can_merge %}
@@ -48,12 +71,91 @@
         <button type="submit" class="btn-small btn-primary">&#10004; Merge into Main &amp; Cleanup</button>
       </form>
       {% endif %}
+
+      {% if diff_data.review.is_merged_into_default and diff_data.worktree_path %}
+      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/archive-worktree" hx-post="/work-items/{{ diff_data.work_item_id }}/archive-worktree" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs" onsubmit="return confirm('Archive branch and remove worktree?');">
+        <button type="submit" class="btn-small btn-secondary" style="border-color: #64748b; color: #94a3b8;" title="Safely remove worktree from disk and archive branch tag">&#129529; Archive &amp; Remove Worktree</button>
+      </form>
+      {% endif %}
     </div>
+  </div>
+
+  <div id="test-stream-terminal-{{ diff_data.work_item_id }}" class="test-stream-container" style="display: none; background: #0b0e14; border: 1px solid #1e293b; border-radius: 6px; padding: 0.75rem; margin-bottom: 0.85rem; font-family: monospace;">
+    <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1e293b; padding-bottom: 0.4rem; margin-bottom: 0.5rem;">
+      <span style="color: #38bdf8; font-size: 0.82rem; font-weight: 600;">&#9889; Live Test Execution Terminal</span>
+      <span id="test-stream-status-{{ diff_data.work_item_id }}" style="font-size: 0.75rem; color: #94a3b8;">Running...</span>
+    </div>
+    <pre id="test-stream-output-{{ diff_data.work_item_id }}" style="margin: 0; max-height: 220px; overflow-y: auto; font-size: 0.75rem; color: #e2e8f0; white-space: pre-wrap; line-height: 1.4;"></pre>
   </div>
 
   <div id="test-runner-indicator-{{ diff_data.work_item_id }}" class="htmx-indicator" style="display:none; font-size: 0.82rem; color: #4dabf7; margin-bottom: 0.75rem;">
     &#9889; Executing automated tests in worktree...
   </div>
+
+  <div id="security-scanner-indicator-{{ diff_data.work_item_id }}" class="htmx-indicator" style="display:none; font-size: 0.82rem; color: #4dabf7; margin-bottom: 0.75rem;">
+    &#128737;&#65039; Running dependency vulnerability health audit...
+  </div>
+
+  {% if diff_data.last_test_result and not diff_data.last_test_result.passed %}
+  <div class="test-failure-banner" style="background: rgba(239, 68, 68, 0.12); border: 1px solid #ef4444; border-radius: 6px; padding: 0.65rem 0.85rem; margin-bottom: 0.85rem;">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem; flex-wrap: wrap; gap: 0.5rem;">
+      <span style="color: #ef4444; font-weight: 600; font-size: 0.82rem;">&#9888; Automated Tests Failed (Exit Code: {{ diff_data.last_test_result.exit_code }})</span>
+      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/fix-tests" hx-post="/work-items/{{ diff_data.work_item_id }}/fix-tests" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals" style="margin: 0;">
+        <button type="submit" class="btn-small btn-primary" style="background: #ef4444; border-color: #f87171;" title="Ask agent to inspect failure and fix tests">&#9889; Ask Agent to Fix Failing Tests</button>
+      </form>
+    </div>
+    <pre style="margin: 0; padding: 0.45rem; background: #0a0d14; border-radius: 4px; font-size: 0.72rem; color: #fca5a5; max-height: 140px; overflow-y: auto; white-space: pre-wrap;">{{ diff_data.last_test_result.output }}</pre>
+  </div>
+  {% endif %}
+
+  {% if diff_data.last_audit_result %}
+  <div class="pr-security-banner" style="border-radius: 6px; padding: 0.75rem; margin-bottom: 0.75rem; {% if diff_data.last_audit_result.clean %}background: rgba(40, 167, 69, 0.12); border: 1px solid #28a745;{% else %}background: rgba(220, 53, 69, 0.12); border: 1px solid #dc3545;{% endif %}">
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+      <div>
+        {% if diff_data.last_audit_result.clean %}
+        <strong style="color: #2fb344;">&#10004; Dependencies Secure ({{ diff_data.last_audit_result.ecosystem }})</strong>
+        <span class="muted" style="font-size: 0.8rem; margin-left: 0.5rem;">{{ diff_data.last_audit_result.summary }}</span>
+        {% else %}
+        <strong style="color: #ff6b6b;">&#9888; Vulnerabilities Detected ({{ diff_data.last_audit_result.vulnerabilities | length }})</strong>
+        <span class="muted" style="font-size: 0.8rem; margin-left: 0.5rem;">Ecosystem: <code>{{ diff_data.last_audit_result.ecosystem }}</code></span>
+        {% endif %}
+      </div>
+      {% if diff_data.last_audit_result.executed_at %}
+      <span class="muted" style="font-size: 0.75rem;">{{ diff_data.last_audit_result.executed_at[:19] }}</span>
+      {% endif %}
+    </div>
+
+    {% if not diff_data.last_audit_result.clean %}
+    <div style="margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.35rem;">
+      {% for v in diff_data.last_audit_result.vulnerabilities %}
+      <div style="background: rgba(0,0,0,0.3); border-radius: 4px; padding: 0.4rem 0.6rem; font-size: 0.78rem; display: flex; justify-content: space-between; align-items: center;">
+        <div>
+          <strong style="color: #f8f9fa;">{{ v.package }}</strong>
+          <span class="muted" style="margin-left: 0.4rem;">Installed: <code>{{ v.installed_version }}</code> &rarr; Patched: <code style="color: #2fb344;">{{ v.patched_version }}</code></span>
+        </div>
+        <span class="tag tag-conflict" style="font-size: 0.7rem; text-transform: uppercase;">{{ v.severity }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    <form method="post" action="/work-items/{{ diff_data.work_item_id }}/continue" hx-post="/work-items/{{ diff_data.work_item_id }}/continue" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs" style="margin-top: 0.5rem;">
+      <input type="hidden" name="prompt_text" value="Update vulnerable dependencies in #{{ diff_data.work_item_id }}: {% for v in diff_data.last_audit_result.vulnerabilities %}{{ v.package }} to {{ v.patched_version }}{% if not loop.last %}, {% endif %}{% endfor %}. Ensure dependencies are updated, build passes, and tests pass.">
+      <button type="submit" class="btn-small btn-accent">&#9889; Ask Agent to Update Dependencies</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if diff_data.comments %}
+  <div class="pr-dispatch-banner" style="background: rgba(51, 154, 240, 0.12); border: 1px solid #339af0; border-radius: 6px; padding: 0.6rem 0.85rem; margin-bottom: 0.75rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+    <div>
+      <strong style="color: #4dabf7; font-size: 0.88rem;">&#9889; {{ diff_data.comments | length }} Inline Review Comment(s) Pending</strong>
+      <span class="muted" style="font-size: 0.78rem; display: block;">Pre-package instructions referencing exact file locations &amp; lines</span>
+    </div>
+    <form method="post" action="/work-items/{{ diff_data.work_item_id }}/dispatch-comments" hx-post="/work-items/{{ diff_data.work_item_id }}/dispatch-comments" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs">
+      <button type="submit" class="btn-small btn-accent" style="font-weight: bold; font-size: 0.82rem;">&#9889; Dispatch Review Comments to Agent</button>
+    </form>
+  </div>
+  {% endif %}
 
   {% if diff_data.last_test_result %}
   <div class="pr-test-banner" style="border-radius: 6px; padding: 0.75rem; margin-bottom: 0.75rem; {% if diff_data.last_test_result.passed %}background: rgba(40, 167, 69, 0.12); border: 1px solid #28a745;{% else %}background: rgba(220, 53, 69, 0.12); border: 1px solid #dc3545;{% endif %}">
@@ -64,9 +166,11 @@
         {% else %}
         <strong style="color: #ff6b6b;">&#10005; Tests Failed (Exit Code {{ diff_data.last_test_result.exit_code }})</strong>
         {% endif %}
-        <span class="muted" style="font-size: 0.8rem; margin-left: 0.5rem;"><code>{{ diff_data.last_test_result.command }}</code> ({{ (diff_data.last_test_result.duration_ms / 1000) | round(2) }}s)</span>
+        <span class="muted" style="font-size: 0.8rem; margin-left: 0.5rem;"><code>{{ diff_data.last_test_result.command }}</code>{% if diff_data.last_test_result.duration_ms %} ({{ (diff_data.last_test_result.duration_ms / 1000) | round(2) }}s){% endif %}</span>
       </div>
+      {% if diff_data.last_test_result.executed_at %}
       <span class="muted" style="font-size: 0.75rem;">{{ diff_data.last_test_result.executed_at[:19] }}</span>
+      {% endif %}
     </div>
 
     {% if diff_data.last_test_result.passed %}
@@ -81,6 +185,43 @@
       <button type="submit" class="btn-small btn-accent">&#9889; Ask Agent to Fix Failing Tests</button>
     </form>
     {% endif %}
+  </div>
+  {% endif %}
+
+  {% if diff_data.review.has_potential_conflicts and not diff_data.has_active_conflict %}
+  <div class="pr-conflict-preflight-banner" style="background: rgba(245, 158, 11, 0.12); border: 1px solid #f59e0b; border-radius: 8px; padding: 1rem; margin-bottom: 1rem;">
+    <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem;">
+      <div>
+        <strong style="color: #fbbf24; font-size: 0.95rem;">&#9888; Merge Pre-Flight Warning: Potential Conflicts Detected</strong>
+        <span class="muted" style="font-size: 0.8rem; display: block;">Merging with <code>{{ diff_data.default_branch }}</code> will produce conflicts in {{ diff_data.potential_conflicted_files | length }} file(s).</span>
+      </div>
+      <div style="display: flex; gap: 0.5rem;">
+        <form method="post" action="/work-items/{{ diff_data.work_item_id }}/resolve-conflicts" hx-post="/work-items/{{ diff_data.work_item_id }}/resolve-conflicts" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals">
+          <button type="submit" class="btn-small btn-primary" style="background: #f59e0b; border-color: #fbbf24;" title="Ask coding agent to sync main and resolve all merge conflicts">&#9889; Ask Agent to Rebase &amp; Resolve</button>
+        </form>
+        <form method="post" action="/work-items/{{ diff_data.work_item_id }}/sync-main" hx-post="/work-items/{{ diff_data.work_item_id }}/sync-main" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals">
+          <button type="submit" class="btn-small btn-secondary">&#128259; Force Sync Main</button>
+        </form>
+      </div>
+    </div>
+    {% if diff_data.potential_conflicted_files %}
+    <div style="display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.4rem;">
+      <span class="muted" style="font-size: 0.78rem;">Conflicting files:</span>
+      {% for cf in diff_data.potential_conflicted_files %}
+      <code style="background: #1e1e2e; color: #fca5a5; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.78rem;">{{ cf }}</code>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  {% elif diff_data.behind_commits and diff_data.behind_commits > 0 and not diff_data.has_active_conflict %}
+  <div class="pr-clean-sync-banner" style="background: rgba(16, 185, 129, 0.1); border: 1px solid #10b981; border-radius: 8px; padding: 0.75rem 1rem; margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+    <div>
+      <span style="color: #34d399; font-weight: 600; font-size: 0.88rem;">&#10004; Pre-Flight Check Passed: Clean Mergeable with {{ diff_data.default_branch }}</span>
+      <span class="muted" style="font-size: 0.78rem; display: block;">Branch is {{ diff_data.behind_commits }} commit(s) behind {{ diff_data.default_branch }} with 0 conflicts.</span>
+    </div>
+    <form method="post" action="/work-items/{{ diff_data.work_item_id }}/sync-main" hx-post="/work-items/{{ diff_data.work_item_id }}/sync-main" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals" style="margin: 0;">
+      <button type="submit" class="btn-small btn-secondary">&#128259; Pull &amp; Fast-Forward {{ diff_data.default_branch }}</button>
+    </form>
   </div>
   {% endif %}
 
@@ -189,7 +330,69 @@
   </div>
   {% endif %}
 
-  {% if diff_data.branch_diff %}
+  {% set lines_to_show = diff_data.parsed_branch_diff if (diff_data.parsed_branch_diff and diff_data.parsed_branch_diff | length > 0) else diff_data.parsed_uncommitted_diff %}
+  {% if lines_to_show and lines_to_show | length > 0 %}
+  <div class="pr-diff-wrapper">
+    <div class="pr-section-title" style="display: flex; justify-content: space-between; align-items: center;">
+      <span>
+        {% if diff_data.branch_diff %}Changes vs <code>{{ diff_data.default_branch }}</code>:{% else %}Uncommitted Worktree Changes:{% endif %}
+      </span>
+      <span class="muted" style="font-size: 0.75rem; font-weight: normal;">Click <strong style="color: #58a6ff;">+</strong> on any line number to add an inline review comment</span>
+    </div>
+    <div class="diff-view interactive-diff-view" style="font-family: monospace; font-size: 0.82rem; background: #0d1117; border-radius: 6px; border: 1px solid #30363d; overflow-x: auto; padding: 0.25rem 0;">
+      {% for line in lines_to_show %}
+      <div class="diff-line-row diff-{{ line.line_type }}-row" style="display: flex; align-items: stretch; min-width: 100%;">
+        <div class="diff-gutter" style="width: 58px; min-width: 58px; background: rgba(0,0,0,0.25); border-right: 1px solid rgba(255,255,255,0.06); padding: 0 4px; display: flex; justify-content: space-between; align-items: center; user-select: none;">
+          <span style="font-size: 0.72rem; color: #6e7681;">{{ line.line_no or '' }}</span>
+          {% if line.line_no and line.file_path %}
+          <button type="button" class="btn-diff-add-comment" onclick="var el = document.getElementById('comment-box-{{ diff_data.work_item_id }}-{{ line.index }}'); if (el) { el.style.display = (el.style.display === 'none' ? 'block' : 'none'); }" title="Leave review comment on {{ line.file_path }}:{{ line.line_no }}" style="cursor: pointer; background: transparent; border: none; color: #58a6ff; font-size: 0.85rem; font-weight: bold; padding: 0 2px; line-height: 1; opacity: 0.6;" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.6'">+</button>
+          {% endif %}
+        </div>
+        <div class="diff-line diff-{{ line.line_type }}" style="flex: 1; padding: 1px 8px; white-space: pre-wrap; word-break: break-all;">{{ line.text }}</div>
+      </div>
+
+      {% if line.line_no and line.file_path %}
+      <div id="comment-box-{{ diff_data.work_item_id }}-{{ line.index }}" class="inline-comment-composer" style="display: none; background: #161b22; border-left: 3px solid #58a6ff; border-top: 1px solid #30363d; border-bottom: 1px solid #30363d; padding: 0.5rem 0.75rem; margin: 2px 0 2px 58px;">
+        <form method="post" action="/work-items/{{ diff_data.work_item_id }}/comments" hx-post="/work-items/{{ diff_data.work_item_id }}/comments" hx-target="#work-item-diff-{{ diff_data.work_item_id }}" hx-swap="innerHTML">
+          <input type="hidden" name="file_path" value="{{ line.file_path }}">
+          <input type="hidden" name="line_number" value="{{ line.line_no }}">
+          <input type="hidden" name="diff_side" value="{{ line.line_type }}">
+          <div style="font-size: 0.75rem; color: #8b949e; margin-bottom: 0.25rem;">
+            Add inline review comment on <code>{{ line.file_path }}</code>:{{ line.line_no }}:
+          </div>
+          <textarea name="comment_text" rows="2" placeholder="e.g. Refactor this method to use async/await, or missing null check..." required style="width: 100%; box-sizing: border-box; font-size: 0.8rem; background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 4px; padding: 0.4rem; resize: vertical;"></textarea>
+          <div style="display: flex; gap: 0.4rem; margin-top: 0.35rem; justify-content: flex-end;">
+            <button type="button" class="btn-small btn-secondary" onclick="document.getElementById('comment-box-{{ diff_data.work_item_id }}-{{ line.index }}').style.display='none';" style="font-size: 0.75rem;">Cancel</button>
+            <button type="submit" class="btn-small btn-primary" style="font-size: 0.75rem;">&#128172; Save Comment</button>
+          </div>
+        </form>
+      </div>
+      {% endif %}
+
+      {% for c in line.comments %}
+      <div class="diff-pinned-comment" id="comment-{{ c.id }}" style="background: rgba(35, 134, 54, 0.15); border-left: 3px solid #3fb950; border-top: 1px solid rgba(63, 185, 80, 0.2); border-bottom: 1px solid rgba(63, 185, 80, 0.2); padding: 0.4rem 0.75rem; margin: 2px 0 2px 58px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.2rem;">
+          <span style="font-size: 0.75rem; color: #3fb950; font-weight: 600;">&#128172; Inline Review Note (Line {{ c.line_number }})</span>
+          <form method="post" action="/work-items/{{ diff_data.work_item_id }}/comments/{{ c.id }}/delete" hx-post="/work-items/{{ diff_data.work_item_id }}/comments/{{ c.id }}/delete" hx-target="#work-item-diff-{{ diff_data.work_item_id }}" hx-swap="innerHTML" style="margin: 0;">
+            <button type="submit" class="btn-small reject" style="font-size: 0.68rem; padding: 1px 5px;" title="Delete review comment">&#10005; Delete</button>
+          </form>
+        </div>
+        <div style="font-size: 0.8rem; color: #e6edf3; white-space: pre-wrap;">{{ c.comment_text }}</div>
+      </div>
+      {% endfor %}
+      {% endfor %}
+    </div>
+
+    {% if diff_data.comments %}
+    <div class="pr-dispatch-banner-bottom" style="margin-top: 0.75rem; display: flex; justify-content: flex-end; align-items: center; gap: 0.75rem;">
+      <span class="muted" style="font-size: 0.78rem;">{{ diff_data.comments | length }} comment(s) ready to dispatch</span>
+      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/dispatch-comments" hx-post="/work-items/{{ diff_data.work_item_id }}/dispatch-comments" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs">
+        <button type="submit" class="btn-small btn-accent" style="font-weight: bold; font-size: 0.82rem;">&#9889; Dispatch Review Comments to Agent</button>
+      </form>
+    </div>
+    {% endif %}
+  </div>
+  {% elif diff_data.branch_diff %}
   <div class="pr-diff-wrapper">
     <div class="pr-section-title">Changes vs <code>{{ diff_data.default_branch }}</code>:</div>
     <div class="diff-view">{% for line in diff_data.branch_diff.splitlines() %}<div class="diff-line {% if line.startswith('+++') or line.startswith('---') %}diff-meta{% elif line.startswith('+') %}diff-add{% elif line.startswith('-') %}diff-del{% elif line.startswith('@@') %}diff-hunk{% endif %}">{{ line }}</div>{% endfor %}</div>

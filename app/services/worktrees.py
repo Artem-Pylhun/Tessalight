@@ -9,6 +9,7 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 from typing import Any
 
@@ -394,12 +395,25 @@ class WorktreeService:
 
         # Merge conflict preview details
         conflict_preview = ""
+        potential_conflicted_files: list[str] = []
         if review.has_potential_conflicts:
             mt_res = run_git(
                 repo_path,
                 ["merge-tree", "--write-tree", default_branch, branch_name],
             )
             conflict_preview = mt_res.stdout or mt_res.stderr
+            if conflict_preview:
+                for line in conflict_preview.splitlines():
+                    line_str = line.strip()
+                    if "CONFLICT (" in line_str and " in " in line_str:
+                        parts = line_str.split(" in ", 1)
+                        if len(parts) == 2:
+                            potential_conflicted_files.append(parts[1].strip())
+                    elif line_str.startswith("CONFLICT (") and "):" in line_str:
+                        parts = line_str.split("):", 1)
+                        if len(parts) == 2:
+                            potential_conflicted_files.append(parts[1].strip().split()[0])
+        potential_conflicted_files = sorted(list(set(potential_conflicted_files)))
 
         can_merge = (
             not review.has_potential_conflicts
@@ -439,6 +453,15 @@ class WorktreeService:
         )
         last_test_result = _WORKTREE_TEST_CACHE.get(item.id)
 
+        from app.services.pr_comments import PRCommentService, parse_diff_with_comments
+        from app.services.security_scanner import SecurityScannerService
+
+        comment_svc = PRCommentService(self._conn)
+        active_comments = comment_svc.list_comments(item.id)
+        parsed_branch_diff = parse_diff_with_comments(branch_diff, active_comments)
+        parsed_uncommitted_diff = parse_diff_with_comments(uncommitted_diff, active_comments)
+        last_audit_result = SecurityScannerService.get_cached_audit(item.id)
+
         return {
             "work_item_id": item.id,
             "title": item.title,
@@ -452,7 +475,11 @@ class WorktreeService:
             "conflicted_files": conflicted_files,
             "branch_diff": branch_diff,
             "uncommitted_diff": uncommitted_diff,
+            "parsed_branch_diff": parsed_branch_diff,
+            "parsed_uncommitted_diff": parsed_uncommitted_diff,
+            "comments": active_comments,
             "conflict_preview": conflict_preview,
+            "potential_conflicted_files": potential_conflicted_files,
             "can_merge": can_merge,
             "has_remote": has_remote,
             "remote_branch": remote_branch,
@@ -460,6 +487,7 @@ class WorktreeService:
             "remote_behind": remote_behind,
             "detected_test_command": detected_test_command,
             "last_test_result": last_test_result,
+            "last_audit_result": last_audit_result,
             "conflicts": self.inspect_worktree_conflicts(item.id),
         }
 
@@ -495,6 +523,8 @@ class WorktreeService:
 
         # Resolve binary path safely on Windows
         resolved_bin = shutil.which(cmd_parts[0]) or cmd_parts[0]
+        if cmd_parts[0] in ("python", "python3") and sys.executable:
+            resolved_bin = sys.executable
         exec_args = [resolved_bin, *cmd_parts[1:]]
 
         start_time = time.monotonic()
@@ -539,6 +569,236 @@ class WorktreeService:
         _WORKTREE_TEST_CACHE[work_item_id] = result
         return result
 
+    def stream_worktree_tests(
+        self,
+        work_item_id: int,
+        *,
+        custom_command: str | None = None,
+        timeout_sec: int = 120,
+    ):
+        """Execute automated tests inside the worktree directory and yield real-time SSE lines."""
+        import json
+
+        item = self._work_items.get_work_item(work_item_id)
+        if not item.worktree_path:
+            yield f"event: error\ndata: {json.dumps({'error': f'Work item #{work_item_id} has no active worktree.'})}\n\n"
+            return
+
+        wt_dir = Path(item.worktree_path).resolve()
+        if not wt_dir.exists() or not wt_dir.is_dir():
+            yield f"event: error\ndata: {json.dumps({'error': f'Worktree directory {wt_dir} does not exist.'})}\n\n"
+            return
+
+        project = self._projects.get_project(item.project_id)
+        test_cmd = (custom_command or "").strip()
+        if not test_cmd:
+            test_cmd = detect_worktree_test_runner(wt_dir, project.test_command)
+
+        if not test_cmd:
+            yield f"event: error\ndata: {json.dumps({'error': f'No test command detected for project {project.name}.'})}\n\n"
+            return
+
+        cmd_parts = shlex.split(test_cmd)
+        if not cmd_parts:
+            yield f"event: error\ndata: {json.dumps({'error': 'Empty test command.'})}\n\n"
+            return
+
+        resolved_bin = shutil.which(cmd_parts[0]) or cmd_parts[0]
+        if cmd_parts[0] in ("python", "python3") and sys.executable:
+            resolved_bin = sys.executable
+        exec_args = [resolved_bin, *cmd_parts[1:]]
+
+        yield f"event: start\ndata: {json.dumps({'command': test_cmd, 'work_item_id': work_item_id, 'worktree': str(wt_dir)})}\n\n"
+
+        start_time = time.monotonic()
+        output_lines: list[str] = []
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                exec_args,
+                cwd=str(wt_dir),
+                shell=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                stdin=subprocess.DEVNULL,
+            )
+
+            if proc.stdout:
+                for line in iter(proc.stdout.readline, ""):
+                    cleaned = line.rstrip("\r\n")
+                    output_lines.append(cleaned)
+                    yield f"event: log\ndata: {json.dumps({'line': cleaned})}\n\n"
+
+            proc.wait(timeout=timeout_sec)
+            exit_code = proc.returncode
+        except subprocess.TimeoutExpired:
+            if proc:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            exit_code = 124
+            timeout_msg = f"Test execution timed out after {timeout_sec} seconds."
+            output_lines.append(timeout_msg)
+            yield f"event: log\ndata: {json.dumps({'line': timeout_msg})}\n\n"
+        except Exception as exc:
+            if proc:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            exit_code = 1
+            err_msg = f"Failed to execute test runner: {exc}"
+            output_lines.append(err_msg)
+            yield f"event: log\ndata: {json.dumps({'line': err_msg})}\n\n"
+
+        duration_ms = int((time.monotonic() - start_time) * 1000)
+        combined_output = "\n".join(output_lines)
+        if len(combined_output) > 50_000:
+            combined_output = combined_output[:25_000] + "\n... [truncated] ...\n" + combined_output[-25_000:]
+
+        result = {
+            "work_item_id": work_item_id,
+            "command": test_cmd,
+            "passed": exit_code == 0,
+            "exit_code": exit_code,
+            "output": combined_output or "(No console output produced)",
+            "duration_ms": duration_ms,
+            "executed_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        _WORKTREE_TEST_CACHE[work_item_id] = result
+        yield f"event: result\ndata: {json.dumps(result)}\n\n"
+        yield f"event: done\ndata: {json.dumps({'passed': exit_code == 0, 'exit_code': exit_code})}\n\n"
+
+    def audit_worktree_dependencies(
+        self, work_item_id: int, timeout_sec: int = 60
+    ) -> dict[str, Any]:
+        """Execute local dependency and vulnerability audit inside the isolated worktree."""
+        item = self._work_items.get_work_item(work_item_id)
+        if not item.worktree_path:
+            raise ValidationError(f"Work item #{work_item_id} has no active worktree.")
+        from app.services.security_scanner import SecurityScannerService
+
+        scanner = SecurityScannerService(timeout_sec=timeout_sec)
+        return scanner.run_worktree_audit(item.id, Path(item.worktree_path))
+
+    def discard_worktree_uncommitted(self, work_item_id: int) -> dict[str, Any]:
+        """Discard uncommitted modifications inside the isolated worktree directory."""
+        item = self._work_items.get_work_item(work_item_id)
+        if not item.worktree_path:
+            raise ValidationError(f"Work item #{work_item_id} has no active worktree.")
+        wt_dir = Path(item.worktree_path).resolve()
+        if not wt_dir.exists() or not wt_dir.is_dir():
+            raise ValidationError(f"Worktree directory {wt_dir} does not exist.")
+
+        # Discard tracked file modifications safely
+        run_git(wt_dir, ["checkout", "--", "."])
+
+        return {
+            "work_item_id": work_item_id,
+            "status": "clean",
+            "message": "Discarded uncommitted changes in worktree.",
+        }
+
+    def undo_last_worktree_commit(self, work_item_id: int) -> dict[str, Any]:
+        """Safely revert the latest commit on this worktree branch using git revert."""
+        item = self._work_items.get_work_item(work_item_id)
+        if not item.worktree_path:
+            raise ValidationError(f"Work item #{work_item_id} has no active worktree.")
+        wt_dir = Path(item.worktree_path).resolve()
+        if not wt_dir.exists() or not wt_dir.is_dir():
+            raise ValidationError(f"Worktree directory {wt_dir} does not exist.")
+
+        review = self.inspect_worktree_review(work_item_id)
+        if review.ahead_commits < 1:
+            raise ValidationError("Worktree branch has no commits ahead of default branch to revert.")
+
+        proc = run_git(wt_dir, ["revert", "HEAD", "--no-edit"])
+        if proc.returncode != 0:
+            raise ConflictError(f"Cannot revert commit: {proc.stderr or proc.stdout}")
+
+        updated_review = self.inspect_worktree_review(work_item_id)
+        return {
+            "work_item_id": work_item_id,
+            "status": "reverted",
+            "ahead_commits": updated_review.ahead_commits,
+            "message": "Reverted latest commit on worktree branch.",
+        }
+
+    def archive_worktree(
+        self,
+        work_item_id: int,
+        *,
+        actor: ActorType | str = ActorType.HUMAN,
+    ) -> dict[str, Any]:
+        """Safely remove worktree and tag the branch into archive/ for permanent auditability."""
+        resolved_actor = ActorType(str(actor))
+        if resolved_actor != ActorType.HUMAN:
+            raise SecurityViolationError("Only a human reviewer may archive a worktree.")
+
+        item = self._work_items.get_work_item(work_item_id)
+        if not item.worktree_path:
+            raise ValidationError(f"Work item #{work_item_id} has no active worktree.")
+
+        project = self._projects.get_project(item.project_id)
+        repo_path = self._projects.resolve_project_repo(project)
+        branch_name = item.branch_name or self.build_branch_name(item)
+
+        # Ensure no active runs or sessions
+        normalized_wt = normalize_working_directory(item.worktree_path)
+        open_sess = self._conn.execute(
+            """
+            SELECT id, session_kind, status FROM agent_sessions
+            WHERE status IN ('ACTIVE', 'PAUSED')
+              AND (work_item_id = ? OR working_directory = ? OR working_directory = ?)
+            LIMIT 1
+            """,
+            (work_item_id, normalized_wt, item.worktree_path),
+        ).fetchone()
+        if open_sess is not None:
+            raise ConflictError(f"Cannot archive worktree while agent session {open_sess['id']} is active.")
+
+        non_terminal_run = self._conn.execute(
+            """
+            SELECT id, status FROM runs
+            WHERE status IN ('QUEUED', 'RUNNING', 'PAUSED_ON_USER')
+              AND (work_item_id = ? OR working_directory = ? OR working_directory = ?)
+            LIMIT 1
+            """,
+            (work_item_id, normalized_wt, item.worktree_path),
+        ).fetchone()
+        if non_terminal_run is not None:
+            raise ConflictError(
+                f"Cannot archive worktree while run {non_terminal_run['id']} is {non_terminal_run['status']}."
+            )
+
+        # Create tag for archive tracking (safe, non-destructive, permanent)
+        archive_tag = f"archive/wi-{item.id}-{item.slug}"
+        run_git(repo_path, ["tag", "-f", archive_tag, branch_name])
+
+        # Remove worktree directory safely
+        wt_path = Path(item.worktree_path).resolve()
+        if wt_path.exists():
+            rm_res = run_git(repo_path, ["worktree", "remove", "--force", "--", str(wt_path)])
+            if rm_res.returncode != 0:
+                raise ConflictError(f"git worktree remove failed: {rm_res.stderr.strip() or rm_res.stdout.strip()}")
+
+        self._work_items.record_worktree_removal(
+            work_item_id,
+            actor=resolved_actor,
+            discarded=False,
+        )
+
+        return {
+            "work_item_id": work_item_id,
+            "archived": True,
+            "tag": archive_tag,
+            "branch_name": branch_name,
+            "message": f"Worktree successfully archived and tagged as {archive_tag}.",
+        }
 
     def push_worktree_branch(
         self,

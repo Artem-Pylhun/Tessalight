@@ -54,11 +54,16 @@
       <div class="focus-badge muted">No project focused</div>
       {% endif %}
 
+      {% if focused_project %}
+      <button type="button" class="btn-ghost" hx-get="/projects/{{ focused_project.id }}/client-report" hx-target="#client-report-panel" hx-swap="innerHTML" title="Generate Client Progress &amp; Release Report">&#128203; Client Report</button>
+      {% endif %}
+      <button type="button" class="btn-ghost" onclick="window.toggleCommandPalette &amp;&amp; window.toggleCommandPalette()" title="Open Command Palette (Ctrl+K)">&#9889; <span class="palette-kbd">Ctrl K</span></button>
       <a href="/" class="btn-ghost" title="Reload workspace">&#8635; Refresh</a>
     </div>
   </header>
 
   <main id="app-root" class="container">
+    <div id="client-report-panel"></div>
     {% block content %}{% endblock %}
   </main>
 
@@ -66,5 +71,6 @@
   <script src="/static/htmx-lite.js"></script>
   <script src="/static/voice-input.js"></script>
   <script src="/static/sse-stream.js"></script>
+  <script src="/static/command-palette.js"></script>
 </body>
 </html>

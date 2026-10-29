@@ -6,7 +6,7 @@ from dataclasses import asdict
 import sqlite3
 
 from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 
 from app.agents.noop import NoopAgentAdapter
 from app.api.deps import (
@@ -83,6 +83,51 @@ async def create_work_item(
         kind=str(data.get("kind", WorkItemKind.FEATURE)),
         actor=ActorType.HUMAN,
     )
+
+    pre_plan = str(data.get("pre_plan", "")).lower() in ("1", "true", "yes")
+    if pre_plan and item.kind in (WorkItemKind.FEATURE, WorkItemKind.BUG, WorkItemKind.REFACTOR):
+        svc.transition_status(
+            item.id,
+            WorkItemStatus.PLANNING,
+            actor=ActorType.HUMAN,
+            reason="Pre-planning requested upon client intake",
+        )
+        proj = ProjectService(conn, settings).get_project(item.project_id)
+        repo_path = str(settings.resolve_repo_path(proj.repo_path))
+        adapter_name = proj.preferred_adapter or "antigravity"
+
+        plan_prompt = (
+            f"Analyze the codebase context and propose a structured implementation plan with clear steps for work item #{item.id}: {item.title}.\n"
+            f"Client Specification / Requirements:\n{item.description or 'No extra details provided'}\n\n"
+            "Break down the implementation into clear, logical steps using the propose_plan tool. Do NOT modify any code files."
+        )
+
+        worker = getattr(request.app.state, "worker", None)
+        has_worker = worker is not None and getattr(worker, "_running", False)
+
+        runs_svc = RunService(
+            conn,
+            trace_payload_max_bytes=settings.trace_payload_max_bytes,
+            settings=settings,
+        )
+        run = runs_svc.create_run(
+            project_id=item.project_id,
+            work_item_id=item.id,
+            workflow_type=WorkflowType.PLAN,
+            execution_mode=ExecutionMode.READ_ONLY,
+            adapter_name=adapter_name,
+            working_directory=repo_path,
+            prompt_text=plan_prompt,
+            start_immediately=not has_worker,
+        )
+
+        if has_worker:
+            worker.notify()
+        else:
+            from app.api.routes_runs import build_adapter_for_run
+
+            adapter = build_adapter_for_run(adapter_name, settings, run.id)
+            runs_svc.execute_with_adapter(run.id, adapter)
 
     if is_htmx(request):
         ctx = build_dashboard_context(conn, settings)
@@ -782,6 +827,564 @@ def fetch_remote_for_work_item(
     if wants_json(request):
         return JSONResponse(result)
     return RedirectResponse(url="/", status_code=303)
+
+
+# --- Dependency & Vulnerability Scanner ---
+@router.post("/{work_item_id}/audit-dependencies")
+async def audit_worktree_dependencies_endpoint(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.worktrees import WorktreeService
+
+    wt_svc = WorktreeService(conn, settings)
+    result = wt_svc.audit_worktree_dependencies(work_item_id)
+
+    if is_htmx(request):
+        data = wt_svc.get_worktree_diff(work_item_id)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_item_diff.html",
+            context={
+                "request": request,
+                "diff_data": data,
+                "wi_id": work_item_id,
+            },
+        )
+    return JSONResponse(result)
+
+
+# --- Inline PR Review Comments & 1-Click Fix Dispatch ---
+@router.post("/{work_item_id}/comments")
+async def add_review_comment_endpoint(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.pr_comments import PRCommentService
+    from app.services.worktrees import WorktreeService
+
+    if "application/json" in request.headers.get("Content-Type", ""):
+        payload = await request.json()
+    else:
+        form = await request.form()
+        payload = dict(form)
+
+    file_path = str(payload.get("file_path", "")).strip()
+    line_number = int(payload.get("line_number", 0))
+    comment_text = str(payload.get("comment_text", "")).strip()
+    diff_side = str(payload.get("diff_side", "new")).strip()
+
+    svc = PRCommentService(conn)
+    comment = svc.add_comment(
+        work_item_id=work_item_id,
+        file_path=file_path,
+        line_number=line_number,
+        comment_text=comment_text,
+        diff_side=diff_side,
+    )
+
+    if is_htmx(request):
+        wt_svc = WorktreeService(conn, settings)
+        data = wt_svc.get_worktree_diff(work_item_id)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_item_diff.html",
+            context={
+                "request": request,
+                "diff_data": data,
+                "wi_id": work_item_id,
+            },
+        )
+    return JSONResponse(asdict(comment), status_code=201)
+
+
+@router.get("/{work_item_id}/comments")
+def list_review_comments_endpoint(
+    work_item_id: int,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> Response:
+    from app.services.pr_comments import PRCommentService
+
+    svc = PRCommentService(conn)
+    comments = svc.list_comments(work_item_id)
+    return JSONResponse([asdict(c) for c in comments])
+
+
+@router.api_route("/{work_item_id}/comments/{comment_id}/delete", methods=["POST", "DELETE"])
+@router.delete("/{work_item_id}/comments/{comment_id}")
+async def delete_review_comment_endpoint(
+    work_item_id: int,
+    comment_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.pr_comments import PRCommentService
+    from app.services.worktrees import WorktreeService
+
+    svc = PRCommentService(conn)
+    svc.delete_comment(comment_id)
+
+    if is_htmx(request):
+        wt_svc = WorktreeService(conn, settings)
+        data = wt_svc.get_worktree_diff(work_item_id)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_item_diff.html",
+            context={
+                "request": request,
+                "diff_data": data,
+                "wi_id": work_item_id,
+            },
+        )
+    return JSONResponse({"deleted": True, "comment_id": comment_id})
+
+
+@router.post("/{work_item_id}/dispatch-comments")
+async def dispatch_review_comments_endpoint(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.api.routes_runs import build_adapter_for_run
+    from app.models import SessionKind
+    from app.services.pr_comments import PRCommentService
+    from app.services.sessions import SessionService
+    from app.services.worktrees import WorktreeService
+
+    svc = PRCommentService(conn)
+    prompt_text = svc.format_review_comments_prompt(work_item_id)
+    if not prompt_text:
+        prompt_text = f"Review and address changes in work item #{work_item_id}."
+
+    wi_svc = WorkItemService(conn)
+    wi = wi_svc.get_work_item(work_item_id)
+    project = ProjectService(conn, settings).get_project(wi.project_id)
+    adapter_name = project.preferred_adapter or "noop"
+
+    if wi.kind in (WorkItemKind.FEATURE, WorkItemKind.BUG, WorkItemKind.REFACTOR):
+        if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING):
+            wi = wi_svc.transition_status(wi.id, WorkItemStatus.READY, actor=ActorType.HUMAN)
+        if wi.status == WorkItemStatus.READY:
+            wi = wi_svc.transition_status(wi.id, WorkItemStatus.IN_PROGRESS, actor=ActorType.HUMAN)
+        wi = WorktreeService(conn, settings).ensure_worktree(wi.id)
+
+        sess_svc = SessionService(conn, settings=settings)
+        active_sess = sess_svc._repo.get_active_coding_for_work_item(wi.id)
+        if active_sess is None:
+            sess_svc.start_session(
+                project_id=wi.project_id,
+                work_item_id=wi.id,
+                session_kind=SessionKind.CODING,
+                adapter_name=adapter_name,
+                working_directory=wi.worktree_path or "",
+            )
+
+    worker = getattr(request.app.state, "worker", None)
+    has_worker = worker is not None and getattr(worker, "_running", False)
+
+    runs_svc = RunService(
+        conn,
+        trace_payload_max_bytes=settings.trace_payload_max_bytes,
+        settings=settings,
+    )
+    run = runs_svc.create_run(
+        project_id=wi.project_id,
+        work_item_id=wi.id,
+        workflow_type=WorkflowType.CONTINUE,
+        execution_mode=ExecutionMode.WORKSPACE_WRITE,
+        adapter_name=adapter_name,
+        prompt_text=prompt_text,
+        start_immediately=not has_worker,
+    )
+
+    if has_worker:
+        worker.notify()
+        executed = run
+    else:
+        adapter = build_adapter_for_run(adapter_name, settings, run.id)
+        executed = runs_svc.execute_with_adapter(run.id, adapter)
+
+    # Clear comments once successfully dispatched
+    cleared = svc.clear_comments(work_item_id)
+
+    if is_htmx(request):
+        wt_svc = WorktreeService(conn, settings)
+        data = wt_svc.get_worktree_diff(work_item_id)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_item_diff.html",
+            context={
+                "request": request,
+                "diff_data": data,
+                "wi_id": work_item_id,
+            },
+        )
+    return JSONResponse(
+        {
+            "dispatched_comments_count": cleared,
+            "run_id": executed.id,
+            "status": str(executed.status),
+            "prompt_text": prompt_text,
+        },
+        status_code=201,
+    )
+
+
+# --- Automated Test Runner & Fix Remediation ---
+@router.post("/{work_item_id}/run-tests")
+async def run_worktree_tests_endpoint(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.worktrees import WorktreeService
+
+    custom_command: str | None = None
+    if "application/json" in request.headers.get("Content-Type", ""):
+        payload = await request.json()
+        custom_command = payload.get("custom_command")
+    else:
+        form = await request.form()
+        custom_command = str(form.get("custom_command", "")).strip() or None
+
+    wt_svc = WorktreeService(conn, settings)
+    result = wt_svc.run_worktree_tests(work_item_id, custom_command=custom_command)
+
+    if is_htmx(request):
+        data = wt_svc.get_worktree_diff(work_item_id)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_item_diff.html",
+            context={
+                "request": request,
+                "diff_data": data,
+                "wi_id": work_item_id,
+            },
+        )
+    return JSONResponse(result)
+
+
+@router.post("/{work_item_id}/fix-tests")
+async def fix_worktree_tests_endpoint(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.api.routes_runs import build_adapter_for_run
+    from app.services.worktrees import _WORKTREE_TEST_CACHE, WorktreeService
+
+    last_test = _WORKTREE_TEST_CACHE.get(work_item_id)
+    output_snippet = last_test["output"] if last_test else "Tests failed in worktree."
+    command_str = last_test["command"] if last_test else "test runner"
+
+    wi_svc = WorkItemService(conn)
+    wi = wi_svc.get_work_item(work_item_id)
+    project = ProjectService(conn, settings).get_project(wi.project_id)
+    adapter_name = project.preferred_adapter or "noop"
+
+    prompt = (
+        f"Automated test runner failed on work item #{wi.id}: {wi.title}.\n"
+        f"Command: {command_str}\n\n"
+        f"Failure output:\n{output_snippet}\n\n"
+        "Inspect the code in the isolated worktree, locate the bug, make the required fixes, and verify that the tests pass."
+    )
+
+    worker = getattr(request.app.state, "worker", None)
+    has_worker = worker is not None and getattr(worker, "_running", False)
+
+    runs_svc = RunService(
+        conn,
+        trace_payload_max_bytes=settings.trace_payload_max_bytes,
+        settings=settings,
+    )
+    run = runs_svc.create_run(
+        project_id=wi.project_id,
+        work_item_id=wi.id,
+        workflow_type=WorkflowType.CONTINUE,
+        execution_mode=ExecutionMode.WORKSPACE_WRITE,
+        adapter_name=adapter_name,
+        prompt_text=prompt,
+        start_immediately=not has_worker,
+    )
+    if has_worker:
+        worker.notify()
+        executed = run
+    else:
+        adapter = build_adapter_for_run(adapter_name, settings, run.id)
+        executed = runs_svc.execute_with_adapter(run.id, adapter)
+
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_items.html",
+            context=ctx,
+        )
+    if wants_json(request):
+        return JSONResponse(asdict(executed), status_code=201)
+    return RedirectResponse(url="/", status_code=303)
+
+
+# --- Worktree Safety Net: Undo & Discard Changes ---
+@router.post("/{work_item_id}/discard-changes")
+def discard_worktree_changes_endpoint(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.worktrees import WorktreeService
+
+    wt_svc = WorktreeService(conn, settings)
+    result = wt_svc.discard_worktree_uncommitted(work_item_id)
+
+    if is_htmx(request):
+        data = wt_svc.get_worktree_diff(work_item_id)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_item_diff.html",
+            context={
+                "request": request,
+                "diff_data": data,
+                "wi_id": work_item_id,
+            },
+        )
+    return JSONResponse(result)
+
+
+@router.post("/{work_item_id}/undo-commit")
+def undo_worktree_commit_endpoint(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.worktrees import WorktreeService
+
+    wt_svc = WorktreeService(conn, settings)
+    result = wt_svc.undo_last_worktree_commit(work_item_id)
+
+    if is_htmx(request):
+        data = wt_svc.get_worktree_diff(work_item_id)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_item_diff.html",
+            context={
+                "request": request,
+                "diff_data": data,
+                "wi_id": work_item_id,
+            },
+        )
+    return JSONResponse(result)
+
+
+# --- Granular Step-by-Step Task Execution ---
+@router.post("/{work_item_id}/tasks/{task_id}/run")
+async def run_single_task_step(
+    work_item_id: int,
+    task_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.api.routes_runs import build_adapter_for_run
+    from app.models import SessionKind, TaskStatus
+    from app.services.sessions import SessionService
+    from app.services.tasks import TaskService
+    from app.services.worktrees import WorktreeService
+
+    task_svc = TaskService(conn)
+    task = task_svc.get_task(task_id)
+    task_svc.update_task_status(task_id, TaskStatus.IN_PROGRESS)
+
+    wi_svc = WorkItemService(conn)
+    wi = wi_svc.get_work_item(work_item_id)
+    project = ProjectService(conn, settings).get_project(wi.project_id)
+    adapter_name = project.preferred_adapter or "noop"
+
+    if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING):
+        wi = wi_svc.transition_status(wi.id, WorkItemStatus.READY, actor=ActorType.HUMAN)
+    if wi.status == WorkItemStatus.READY:
+        wi = wi_svc.transition_status(wi.id, WorkItemStatus.IN_PROGRESS, actor=ActorType.HUMAN)
+    wi = WorktreeService(conn, settings).ensure_worktree(wi.id)
+
+    sess_svc = SessionService(conn, settings=settings)
+    active_sess = sess_svc._repo.get_active_coding_for_work_item(wi.id)
+    if active_sess is None:
+        sess_svc.start_session(
+            project_id=wi.project_id,
+            work_item_id=wi.id,
+            session_kind=SessionKind.CODING,
+            adapter_name=adapter_name,
+            working_directory=wi.worktree_path or "",
+        )
+
+    prompt = (
+        f"Execute Task #{task.id}: {task.title}\n"
+        f"{('Description: ' + task.description) if task.description else ''}\n\n"
+        f"Work Item #{wi.id}: {wi.title}\n"
+        "Implement ONLY the changes required for this specific step inside the isolated Git worktree. Test your work."
+    )
+
+    worker = getattr(request.app.state, "worker", None)
+    has_worker = worker is not None and getattr(worker, "_running", False)
+
+    runs_svc = RunService(
+        conn,
+        trace_payload_max_bytes=settings.trace_payload_max_bytes,
+        settings=settings,
+    )
+    run = runs_svc.create_run(
+        project_id=wi.project_id,
+        work_item_id=wi.id,
+        workflow_type=WorkflowType.CONTINUE,
+        execution_mode=ExecutionMode.WORKSPACE_WRITE,
+        adapter_name=adapter_name,
+        prompt_text=prompt,
+        start_immediately=not has_worker,
+    )
+    if has_worker:
+        worker.notify()
+        executed = run
+    else:
+        adapter = build_adapter_for_run(adapter_name, settings, run.id)
+        executed = runs_svc.execute_with_adapter(run.id, adapter)
+
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_items.html",
+            context=ctx,
+        )
+    if wants_json(request):
+        return JSONResponse(asdict(executed), status_code=201)
+    return RedirectResponse(url="/", status_code=303)
+
+
+@router.get("/{work_item_id}/test-stream")
+def stream_work_item_tests(
+    work_item_id: int,
+    request: Request,
+    command: str | None = None,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> StreamingResponse:
+    from app.services.worktrees import WorktreeService
+
+    wt_svc = WorktreeService(conn, settings)
+    gen = wt_svc.stream_worktree_tests(work_item_id, custom_command=command)
+    return StreamingResponse(
+        gen,
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/{work_item_id}/archive-worktree")
+def archive_work_item_worktree(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.worktrees import WorktreeService
+
+    wt_svc = WorktreeService(conn, settings)
+    result = wt_svc.archive_worktree(work_item_id, actor=ActorType.HUMAN)
+
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_items.html",
+            context=ctx,
+        )
+    if wants_json(request):
+        return JSONResponse(result, status_code=200)
+    return RedirectResponse(url="/", status_code=303)
+
+
+@router.post("/{work_item_id}/resolve-conflicts")
+def resolve_conflicts_with_agent(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.agents import build_adapter_for_run
+    from app.services.worktrees import WorktreeService
+
+    wt_svc = WorktreeService(conn, settings)
+    diff_data = wt_svc.get_worktree_diff(work_item_id)
+    wi_svc = WorkItemService(conn)
+    wi = wi_svc.get_work_item(work_item_id)
+    proj = ProjectService(conn, settings).get_project(wi.project_id)
+    adapter_name = proj.preferred_adapter or "noop"
+
+    conflicted_files = diff_data.get("conflicted_files") or diff_data.get("potential_conflicted_files") or []
+    files_str = ", ".join(conflicted_files) if conflicted_files else "all affected files"
+
+    prompt = (
+        f"Resolve merge conflicts between branch '{diff_data['branch_name']}' and upstream '{diff_data['default_branch']}'.\n"
+        f"Conflicting files: {files_str}\n\n"
+        "Instructions:\n"
+        "1. Open each conflicting file in the worktree.\n"
+        "2. Inspect the conflict markers (<<<<<<<, =======, >>>>>>>).\n"
+        "3. Carefully resolve conflicts by preserving both features, keeping required imports and logic.\n"
+        "4. Remove all conflict markers.\n"
+        "5. Verify that the project builds cleanly and all tests pass.\n"
+        "6. Commit the resolved changes."
+    )
+
+    worker = getattr(request.app.state, "worker", None)
+    has_worker = worker is not None and getattr(worker, "_running", False)
+
+    runs_svc = RunService(
+        conn,
+        trace_payload_max_bytes=settings.trace_payload_max_bytes,
+        settings=settings,
+    )
+    run = runs_svc.create_run(
+        project_id=wi.project_id,
+        work_item_id=wi.id,
+        workflow_type=WorkflowType.CONTINUE,
+        execution_mode=ExecutionMode.WORKSPACE_WRITE,
+        adapter_name=adapter_name,
+        prompt_text=prompt,
+        start_immediately=not has_worker,
+    )
+    if has_worker:
+        worker.notify()
+        executed = run
+    else:
+        adapter = build_adapter_for_run(adapter_name, settings, run.id)
+        executed = runs_svc.execute_with_adapter(run.id, adapter)
+
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_items.html",
+            context=ctx,
+        )
+    if wants_json(request):
+        return JSONResponse(asdict(executed), status_code=201)
+    return RedirectResponse(url="/", status_code=303)
+
+
 
 
 

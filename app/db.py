@@ -103,6 +103,30 @@ def _migrate_work_items_pinned_files_if_needed(conn: sqlite3.Connection) -> None
         pass
 
 
+def _migrate_pr_review_comments_if_needed(conn: sqlite3.Connection) -> None:
+    """Idempotently ensure pr_review_comments table exists."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS pr_review_comments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            work_item_id INTEGER NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+            file_path TEXT NOT NULL,
+            line_number INTEGER NOT NULL,
+            diff_side TEXT NOT NULL DEFAULT 'new' CHECK (diff_side IN ('old', 'new', 'context')),
+            comment_text TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_pr_comments_work_item
+            ON pr_review_comments (work_item_id, id);
+        """
+    )
+
+
 def init_db(target: Path | sqlite3.Connection) -> None:
     """Apply idempotent schema.sql to a database path or open connection."""
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
@@ -112,6 +136,7 @@ def init_db(target: Path | sqlite3.Connection) -> None:
             conn.executescript(schema_sql)
             _migrate_approvals_check_constraint_if_needed(conn)
             _migrate_work_items_pinned_files_if_needed(conn)
+            _migrate_pr_review_comments_if_needed(conn)
             _configure_connection(conn)
         finally:
             conn.close()
@@ -119,6 +144,7 @@ def init_db(target: Path | sqlite3.Connection) -> None:
         target.executescript(schema_sql)
         _migrate_approvals_check_constraint_if_needed(target)
         _migrate_work_items_pinned_files_if_needed(target)
+        _migrate_pr_review_comments_if_needed(target)
         _configure_connection(target)
 
 

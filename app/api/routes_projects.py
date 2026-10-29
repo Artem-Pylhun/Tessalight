@@ -6,7 +6,7 @@ from dataclasses import asdict
 import sqlite3
 
 from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.api.deps import (
     build_dashboard_context,
@@ -192,3 +192,120 @@ def scan_project_codebase(
             status_code=201,
         )
     return RedirectResponse(url="/", status_code=303)
+
+
+@router.get("/{project_id}/rules-sync/preview")
+def preview_rules_sync_endpoint(
+    project_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.rules_sync import RulesSyncService
+
+    svc = RulesSyncService(conn, settings)
+    preview = svc.preview_sync(project_id)
+    return JSONResponse(preview)
+
+
+@router.post("/{project_id}/rules-sync")
+def apply_rules_sync_endpoint(
+    project_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.rules_sync import RulesSyncService
+
+    svc = RulesSyncService(conn, settings)
+    result = svc.apply_sync(project_id)
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/approvals.html",
+            context=ctx,
+        )
+    return JSONResponse(result, status_code=200)
+
+
+@router.get("/{project_id}/client-report")
+def get_client_report_endpoint(
+    project_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.client_reports import ClientReportService
+
+    svc = ClientReportService(conn)
+    report = svc.generate_report(project_id)
+    if is_htmx(request):
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/client_report_modal.html",
+            context={
+                "request": request,
+                "report": report,
+                "project_id": project_id,
+            },
+        )
+    return JSONResponse(report)
+
+
+@router.post("/{project_id}/client-report/propose-note")
+def propose_client_report_note_endpoint(
+    project_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.approvals import ApprovalService
+    from app.services.client_reports import ClientReportService
+
+    svc = ClientReportService(conn)
+    report = svc.generate_report(project_id)
+
+    appr_svc = ApprovalService(conn, vault_root=settings.vault_root)
+    approval = appr_svc.propose(
+        project_id=project_id,
+        proposal_type="write_obsidian_note",
+        payload={
+            "rel_path": report["suggested_rel_path"],
+            "content": report["markdown"],
+        },
+    )
+
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/approvals.html",
+            context=ctx,
+        )
+    return JSONResponse({"approval_id": approval.id, "status": approval.status}, status_code=201)
+
+
+@router.get("/{project_id}/client-report/export")
+def export_client_report_endpoint(
+    project_id: int,
+    request: Request,
+    download: int = 0,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.client_reports import ClientReportService
+
+    svc = ClientReportService(conn)
+    html_content = svc.generate_html_report(project_id)
+    report_data = svc.generate_report(project_id)
+
+    headers = {}
+    if download:
+        filename = f"client-report-{report_data['date_stamp']}.html"
+        headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+
+    return HTMLResponse(content=html_content, status_code=200, headers=headers)
+
+
+
