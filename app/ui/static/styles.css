@@ -426,15 +426,16 @@ code {
 /* Projects Sidebar */
 .project-row {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.5rem;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.35rem;
   padding: 0.6rem 0.65rem;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
-  margin-bottom: 0.35rem;
+  margin-bottom: 0.4rem;
   background: rgba(12, 18, 32, 0.55);
   transition: background 0.15s, border-color 0.15s;
+  overflow: hidden;
 }
 
 .project-row:hover {

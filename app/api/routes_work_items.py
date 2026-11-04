@@ -492,6 +492,14 @@ async def implement_plan_for_work_item(
     settings: Settings = Depends(get_settings),
 ) -> Response:
     """Transition work item to IN_PROGRESS, ensure worktree, and launch WORKSPACE_WRITE run with approved plan steps."""
+    import json
+    from app.api.routes_runs import build_adapter_for_run
+    from app.models import SessionKind
+    from app.services.approvals import ApprovalService
+    from app.services.sessions import SessionService
+    from app.services.tasks import TaskService
+    from app.services.worktrees import WorktreeService
+
     wi_svc = WorkItemService(conn)
     wi = wi_svc.get_work_item(work_item_id)
 
