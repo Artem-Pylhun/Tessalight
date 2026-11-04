@@ -1265,6 +1265,13 @@ class WorktreeService:
                 reason=f"Merged {branch_name} into {default_branch} ({merge_sha})",
             )
 
+        # Auto-complete all open plan tasks belonging to this work item upon merge
+        from app.services.tasks import TaskService
+        task_svc = TaskService(self._conn)
+        for t in task_svc.list_tasks(item.project_id, work_item_id=work_item_id):
+            if str(t.status) != "DONE":
+                task_svc.update_task_status(t.id, TaskStatus.DONE)
+
         return {
             "work_item_id": work_item_id,
             "branch_name": branch_name,

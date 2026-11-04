@@ -535,8 +535,9 @@ class RunService:
                         try:
                             from app.services.tasks import TaskService
                             task_svc = TaskService(self._conn)
-                            for t in task_svc.list_tasks(run.project_id, work_item_id=run.work_item_id, status=TaskStatus.IN_PROGRESS):
-                                task_svc.update_task_status(t.id, TaskStatus.DONE)
+                            for t in task_svc.list_tasks(run.project_id, work_item_id=run.work_item_id):
+                                if str(t.status) != "DONE":
+                                    task_svc.update_task_status(t.id, TaskStatus.DONE)
                             from app.services.work_items import WorkItemService
                             from app.services.git_info import run_git
                             wi_obj = WorkItemService(self._conn).get_work_item(run.work_item_id)
