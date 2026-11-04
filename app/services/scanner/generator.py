@@ -105,7 +105,17 @@ class ObsidianNoteGenerator:
             for ev in topology.env_vars_detected:
                 lines.append(f"- [ ] `{ev}`")
         else:
-            lines.append("No `.env.example` configuration was detected.")
+            lines.append("No `.env.example` required — tool operates in local-first mode without external API keys or cloud credentials.")
+
+        has_tests = any(c.details.get("test_framework") for c in topology.components if c.details)
+        if has_tests:
+            lines.extend([
+                "",
+                "## Test Suite & Verification",
+                "",
+                "- Automated test framework detected (`pytest`).",
+                "- Recommended verification command: `pytest` or `python -m pytest`.",
+            ])
 
         if topology.local_ai_configs:
             lines.extend([

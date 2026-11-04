@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import json
 import sqlite3
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -159,11 +160,14 @@ def scan_project_codebase(
     topology, created_ids = ProjectService(conn, settings).scan_and_propose_obsidian_docs(project_id)
     if is_htmx(request):
         ctx = build_dashboard_context(conn, settings)
-        return templates.TemplateResponse(
+        resp = templates.TemplateResponse(
             request=request,
             name="partials/approvals.html",
             context=ctx,
         )
+        msg = f"🔍 Codebase scanned! {len(created_ids)} note proposals added to Approval Queue." if created_ids else "🔍 Codebase scanned! Note proposals are already up to date in Approval Queue."
+        resp.headers["HX-Trigger"] = json.dumps({"showToast": {"message": msg, "kind": "ok"}})
+        return resp
     if wants_json(request):
         return JSONResponse(
             {
@@ -216,11 +220,20 @@ def apply_rules_sync_endpoint(
     result = svc.apply_sync(project_id)
     if is_htmx(request):
         ctx = build_dashboard_context(conn, settings)
-        return templates.TemplateResponse(
+        resp = templates.TemplateResponse(
             request=request,
             name="partials/approvals.html",
             context=ctx,
         )
+        written = result.get("written", [])
+        if written:
+            msg = f"🔄 Rules synced! Updated: {', '.join(written)}"
+            kind = "ok"
+        else:
+            msg = "🔄 In-repo rules (.cursorrules, AGENTS.md, docs/DECISIONS.md) are already up to date."
+            kind = "info"
+        resp.headers["HX-Trigger"] = json.dumps({"showToast": {"message": msg, "kind": kind}})
+        return resp
     return JSONResponse(result, status_code=200)
 
 

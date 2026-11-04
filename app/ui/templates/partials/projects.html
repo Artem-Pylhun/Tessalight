@@ -34,7 +34,7 @@
     <div class="project-footer-line" style="display: flex; justify-content: space-between; align-items: center; gap: 0.35rem; margin-top: 0.15rem;">
       <span class="tag adapter-pill adapter-{{ p.preferred_adapter }}" style="font-size: 0.68rem; padding: 0.1rem 0.35rem;">{{ p.preferred_adapter }}</span>
       {% if p.is_focused %}
-      <form method="post" action="/projects/{{ p.id }}/scan" hx-post="/projects/{{ p.id }}/scan" hx-target="#approvals-panel" hx-swap="innerHTML" data-refresh-panels="approvals,projects" style="margin: 0;">
+      <form method="post" action="/projects/{{ p.id }}/scan" hx-post="/projects/{{ p.id }}/scan" hx-target="#approvals-panel" hx-swap="innerHTML" data-refresh-panels="approvals,projects" style="margin: 0;" onsubmit="if(window.showToast) showToast('🔍 Scanning codebase components and generating Obsidian note proposals...', 'info'); setTimeout(function(){ var ap = document.getElementById('approvals-panel'); if (ap) { ap.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); ap.style.outline = '2px solid var(--accent, #4dabf7)'; setTimeout(function(){ ap.style.outline = ''; }, 2000); } }, 250);">
         <button type="submit" class="btn-small btn-secondary" style="font-size: 0.7rem; padding: 0.15rem 0.45rem;" title="Scan codebase components and propose structured Obsidian notes">&#128269; Scan &amp; Seed</button>
       </form>
       {% endif %}

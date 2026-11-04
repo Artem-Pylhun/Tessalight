@@ -290,6 +290,19 @@ async function submitHxForm(form) {
         window.location.reload();
         return true;
       }
+      const trigger = response.headers.get("HX-Trigger");
+      if (trigger) {
+        try {
+          const parsed = JSON.parse(trigger);
+          if (parsed.showToast) {
+            const msg = typeof parsed.showToast === "object" ? parsed.showToast.message : parsed.showToast;
+            const kind = typeof parsed.showToast === "object" ? (parsed.showToast.kind || "info") : "info";
+            showToast(msg, kind);
+          }
+        } catch (_e) {
+          showToast(trigger, "info");
+        }
+      }
       const html = await response.text();
       safeSwap(targetEl, html, true);
       const extraPanels = form.getAttribute("data-refresh-panels");
