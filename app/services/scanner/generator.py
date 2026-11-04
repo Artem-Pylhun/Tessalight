@@ -13,15 +13,36 @@ class ObsidianNoteGenerator:
         lines: list[str] = [
             f"# {topology.project_name} — Project Overview",
             "",
+        ]
+
+        if topology.readme_summary:
+            lines.extend([
+                f"> {topology.readme_summary}",
+                "",
+            ])
+
+        lines.extend([
             f"**Architecture**: {topology.summary_description}",
             f"**Primary Stack**: {topology.primary_language}",
             f"**Repository Path**: `{topology.repo_path}`",
             "",
+        ])
+
+        if topology.features:
+            lines.extend([
+                "## Key Capabilities & Features",
+                "",
+            ])
+            for feat in topology.features:
+                lines.append(f"- {feat}")
+            lines.append("")
+
+        lines.extend([
             "## Subsystems & Components",
             "",
             "| Component | Layer | Language / Framework | Root Dir | Ports | Run Command |",
             "| :--- | :--- | :--- | :--- | :--- | :--- |",
-        ]
+        ])
 
         if topology.components:
             for c in topology.components:
@@ -66,9 +87,9 @@ class ObsidianNoteGenerator:
         lines: list[str] = [
             f"# {topology.project_name} — Architectural Decisions",
             "",
-            "This document records detected framework choices, conventions, and design patterns.",
+            "This document records detected framework choices, conventions, and architectural constraints.",
             "",
-            "## Detected Tech Stack & Framework Decisions",
+            "## 1. Primary Stack & Framework Decisions",
             "",
         ]
 
@@ -87,6 +108,15 @@ class ObsidianNoteGenerator:
                     elif isinstance(v, (str, bool, int)):
                         lines.append(f"- **{k.replace('_', ' ').capitalize()}**: `{v}`")
             lines.append("")
+
+        lines.extend([
+            "## 2. Architectural Principles & Constraints",
+            "",
+            "- **Local-First & Cost-Free**: Operate entirely without paid cloud APIs, cloud databases, or external microservices.",
+            "- **Safe Subprocess Execution**: External commands must use fixed argument arrays (`shell=False`) without dynamic shell interpolation.",
+            "- **Automated Verification**: All new behavior and refactorings must be verified with automated test suites before merging.",
+            "",
+        ])
 
         return "\n".join(lines) + "\n"
 

@@ -58,6 +58,46 @@ class UniversalScanEngine:
                 except Exception:
                     pass
 
+        # Parse README.md for rich project description and key features
+        readme_summary = ""
+        features: list[str] = []
+        for rd_name in ("README.md", "readme.md", "README"):
+            rd_cand = resolved_repo / rd_name
+            if rd_cand.exists() and rd_cand.is_file():
+                try:
+                    rd_lines = rd_cand.read_text(encoding="utf-8", errors="replace").splitlines()
+                    para_chunks: list[str] = []
+                    in_features = False
+                    for line in rd_lines:
+                        s = line.strip()
+                        if s.startswith("# ") and not readme_summary:
+                            continue
+                        if s.lower().startswith("## feature") or s.lower().startswith("## key feature") or s.lower().startswith("## capabilities"):
+                            in_features = True
+                            continue
+                        elif s.startswith("## ") and in_features:
+                            in_features = False
+
+                        if in_features:
+                            if s.startswith(("-", "*")) and len(s) > 2:
+                                if s.startswith(("- **", "* **")):
+                                    clean_f = "**" + s[4:].strip()
+                                else:
+                                    clean_f = s.lstrip("-* ").strip()
+                                if clean_f and clean_f not in features:
+                                    features.append(clean_f)
+                        elif not readme_summary:
+                            if s and not s.startswith("---") and not s.startswith("[!") and not s.startswith("```"):
+                                para_chunks.append(s)
+                            elif para_chunks and not s:
+                                readme_summary = " ".join(para_chunks)
+                                para_chunks = []
+                    if para_chunks and not readme_summary:
+                        readme_summary = " ".join(para_chunks)
+                except Exception:
+                    pass
+                break
+
         # Determine primary language & summary
         languages = [c.language for c in all_components if c.component_type in (ComponentType.BACKEND, ComponentType.FRONTEND)]
         primary_lang = languages[0] if languages else (all_components[0].language if all_components else "Polyglot")
@@ -80,4 +120,6 @@ class UniversalScanEngine:
             local_ai_configs=tuple(local_ai_configs),
             env_vars_detected=tuple(env_vars),
             summary_description=summary,
+            readme_summary=readme_summary,
+            features=tuple(features[:8]),
         )

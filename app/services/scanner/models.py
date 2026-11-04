@@ -48,3 +48,5 @@ class ProjectTopology:
     local_ai_configs: tuple[dict[str, Any], ...] = field(default_factory=tuple)
     env_vars_detected: tuple[str, ...] = field(default_factory=tuple)
     summary_description: str = ""
+    readme_summary: str = ""
+    features: tuple[str, ...] = field(default_factory=tuple)
