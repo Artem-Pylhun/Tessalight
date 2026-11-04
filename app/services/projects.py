@@ -306,10 +306,11 @@ class ProjectService:
             max_payload_bytes=self._settings.trace_payload_max_bytes,
             vault_root=self._settings.vault_root,
         )
-        existing_pending = {
-            ap.payload_json
-            for ap in approvals_svc.list_approvals(project.id, status=ApprovalStatus.PENDING)
-        }
+        existing_pending_map: dict[str, Any] = {}
+        for ap in approvals_svc.list_approvals(project.id, status=ApprovalStatus.PENDING):
+            if isinstance(ap.payload, dict) and ap.payload.get("rel_path"):
+                existing_pending_map[str(ap.payload["rel_path"])] = ap
+
         vault_root = self._settings.vault_root.expanduser().resolve()
         created_ids: list[int] = []
 
@@ -319,6 +320,8 @@ class ProjectService:
             "Findings.md": "finding",
         }
 
+        import json
+
         for rel_raw, body in notes.items():
             clean_rel = validate_relative_markdown_path(rel_raw)
             target_file = (vault_root / clean_rel).resolve()
@@ -327,21 +330,31 @@ class ProjectService:
                 if target_file.exists() and target_file.is_file()
                 else ""
             )
-            if any(f'"{clean_rel}"' in raw_p for raw_p in existing_pending):
-                continue
 
             file_stem = Path(clean_rel).name
             cat = note_categories.get(file_stem, "overview")
+            payload = {
+                "rel_path": clean_rel,
+                "content": body,
+                "expected_sha256": expected_sha,
+                "note_type": cat,
+                "title": f"{project.name} — {file_stem[:-3]}",
+            }
+
+            if clean_rel in existing_pending_map:
+                old_ap = existing_pending_map[clean_rel]
+                self._conn.execute(
+                    "UPDATE approvals SET payload_json = ? WHERE id = ?",
+                    (json.dumps(payload), old_ap.id),
+                )
+                self._conn.commit()
+                created_ids.append(old_ap.id)
+                continue
+
             ap = approvals_svc.propose(
                 project_id=project.id,
                 proposal_type=ProposalType.WRITE_OBSIDIAN_NOTE,
-                payload={
-                    "rel_path": clean_rel,
-                    "content": body,
-                    "expected_sha256": expected_sha,
-                    "note_type": cat,
-                    "title": f"{project.name} — {file_stem[:-3]}",
-                },
+                payload=payload,
             )
             created_ids.append(ap.id)
 
