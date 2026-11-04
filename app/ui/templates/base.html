@@ -22,7 +22,7 @@
     {% if projects %}
     <nav class="project-tabs-strip" aria-label="Project Workspaces">
       {% for p in projects %}
-      <form class="project-tab-form" method="post" action="/projects/{{ p.id }}/focus" hx-post="/projects/{{ p.id }}/focus" hx-target="#app-root" hx-swap="innerHTML">
+      <form class="project-tab-form" method="post" action="/projects/{{ p.id }}/focus">
         <button type="submit" class="project-tab {% if focused_project and focused_project.id == p.id %}project-tab-active{% endif %}" title="{{ p.repo_path }}">
           <span class="tab-dot {% if focused_project and focused_project.id == p.id %}tab-dot-active{% endif %}"></span>
           <span class="tab-name">{{ p.name }}</span>

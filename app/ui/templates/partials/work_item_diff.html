@@ -19,6 +19,16 @@
         {% else %}
         <span class="tag muted" title="Not yet pushed to remote">&#9729; Local only</span>
         {% endif %}
+      {% else %}
+        <details class="remote-setup-drawer" style="display: inline-block; vertical-align: middle;">
+          <summary class="tag muted" style="cursor: pointer; text-decoration: underline;" title="Click to view Git Remote Origin setup guide">&#9729; No Remote (Setup Guide)</summary>
+          <div style="margin-top: 0.5rem; padding: 0.6rem 0.75rem; background: #0f172a; border: 1px solid #334155; border-radius: 6px; font-size: 0.75rem; color: #cbd5e1; max-width: 440px; line-height: 1.4;">
+            <div style="font-weight: 600; color: #38bdf8; margin-bottom: 0.35rem;">&#128279; Connect Remote Repository (GitHub/GitLab)</div>
+            <div>To push branches and collaborate, link an origin remote in terminal:</div>
+            <code style="display: block; margin: 0.35rem 0; padding: 0.25rem 0.4rem; background: #020617; border: 1px solid #1e293b; border-radius: 4px; color: #a5f3fc; user-select: all;">git remote add origin &lt;repository-url&gt;</code>
+            <div class="muted">Or via GitHub CLI: <code>gh repo create --source=. --remote=origin</code></div>
+          </div>
+        </details>
       {% endif %}
       {% if diff_data.last_audit_result %}
         {% if diff_data.last_audit_result.clean %}
@@ -47,9 +57,11 @@
       <form method="post" action="/work-items/{{ diff_data.work_item_id }}/sync-main" hx-post="/work-items/{{ diff_data.work_item_id }}/sync-main" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals">
         <button type="submit" class="btn-small btn-secondary" title="Merge latest commits from {{ diff_data.default_branch }} into this worktree">&#128259; Sync with {{ diff_data.default_branch }}{% if diff_data.behind_commits %} ({{ diff_data.behind_commits }} behind){% endif %}</button>
       </form>
+      {% if diff_data.has_remote %}
       <form method="post" action="/work-items/{{ diff_data.work_item_id }}/push-remote" hx-post="/work-items/{{ diff_data.work_item_id }}/push-remote" hx-target="#work-items-panel" hx-swap="innerHTML" onsubmit="return confirm('Push {{ diff_data.branch_name }} to origin for team review?');">
         <button type="submit" class="btn-small btn-secondary" title="Safely push this branch to remote origin">&#128640; Push Branch</button>
       </form>
+      {% endif %}
       <form method="post" action="/work-items/{{ diff_data.work_item_id }}/audit-dependencies" hx-post="/work-items/{{ diff_data.work_item_id }}/audit-dependencies" hx-target="#work-item-diff-{{ diff_data.work_item_id }}" hx-swap="innerHTML" hx-indicator="#security-scanner-indicator-{{ diff_data.work_item_id }}">
         <button type="submit" class="btn-small btn-secondary" title="Execute local dependency vulnerability health audit">&#128737;&#65039; Audit Dependencies</button>
       </form>
@@ -66,9 +78,10 @@
       {% endif %}
 
       {% if diff_data.can_merge %}
-      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/merge" hx-post="/work-items/{{ diff_data.work_item_id }}/merge" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals" onsubmit="return confirm('Merge {{ diff_data.branch_name }} into {{ diff_data.default_branch }} and remove isolated worktree?');">
+      {% set open_plan_tasks = wi_tasks.get(diff_data.work_item_id, []) | rejectattr('status', 'equalto', 'DONE') | list if wi_tasks is defined else [] %}
+      <form method="post" action="/work-items/{{ diff_data.work_item_id }}/merge" hx-post="/work-items/{{ diff_data.work_item_id }}/merge" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals" onsubmit="return confirm('{% if open_plan_tasks %}⚠️ УВАГА: Ще {{ open_plan_tasks | length }} завдань з плану не завершено!\n\nВи впевнені, що хочете змерджити гілку зараз і закрити картку?\n\n{% endif %}Merge {{ diff_data.branch_name }} into {{ diff_data.default_branch }} and remove isolated worktree?');">
         <input type="hidden" name="actor" value="human">
-        <button type="submit" class="btn-small btn-primary">&#10004; Merge into Main &amp; Cleanup</button>
+        <button type="submit" class="btn-small btn-primary">&#10004; Merge into Main &amp; Cleanup{% if open_plan_tasks %} ({{ open_plan_tasks | length }} open tasks){% endif %}</button>
       </form>
       {% endif %}
 

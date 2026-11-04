@@ -49,11 +49,12 @@ async def browse_folder(request: Request) -> JSONResponse:
 def get_path_settings(
     settings: Settings = Depends(get_settings),
 ) -> JSONResponse:
-    """Return currently configured CODE_ROOT and VAULT_ROOT."""
+    """Return currently configured CODE_ROOT, VAULT_ROOT, and run_timeout_seconds."""
     return JSONResponse(
         {
             "code_root": str(settings.code_root or ""),
             "vault_root": str(settings.vault_root or ""),
+            "run_timeout_seconds": getattr(settings, "run_timeout_seconds", 600),
         }
     )
 
@@ -64,7 +65,7 @@ async def update_path_settings(
     conn: sqlite3.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> Response:
-    """Save updated CODE_ROOT and/or VAULT_ROOT to .env and reload settings."""
+    """Save updated CODE_ROOT, VAULT_ROOT, and/or TESSELLA_RUN_TIMEOUT_SECONDS to .env and reload settings."""
     if request.headers.get("content-type", "").startswith("application/json"):
         data = await request.json()
     else:
@@ -76,6 +77,13 @@ async def update_path_settings(
         updates["CODE_ROOT"] = str(data["code_root"]).strip()
     if "vault_root" in data and str(data["vault_root"]).strip():
         updates["VAULT_ROOT"] = str(data["vault_root"]).strip()
+    if "run_timeout_seconds" in data and str(data["run_timeout_seconds"]).strip():
+        try:
+            val = int(str(data["run_timeout_seconds"]).strip())
+            if val >= 30:
+                updates["TESSELLA_RUN_TIMEOUT_SECONDS"] = str(val)
+        except ValueError:
+            pass
 
     if updates:
         update_env_file(updates)

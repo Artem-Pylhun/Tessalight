@@ -94,12 +94,7 @@ def focus_project(
     focused = svc.focus_project(project_id)
 
     if is_htmx(request):
-        ctx = build_dashboard_context(conn, settings)
-        return templates.TemplateResponse(
-            request=request,
-            name="dashboard.html",
-            context=ctx,
-        )
+        return Response(status_code=200, headers={"HX-Redirect": "/"})
     if wants_json(request):
         return JSONResponse(asdict(focused))
     return RedirectResponse(url="/", status_code=303)

@@ -90,9 +90,23 @@
         </form>
       </div>
 
+      {% if wi.status == 'DONE' %}
+      <div class="wi-done-badge-strip" style="display: flex; align-items: center; justify-content: space-between; margin-top: 0.4rem; padding: 0.35rem 0.65rem; background: rgba(40, 167, 69, 0.08); border: 1px solid rgba(40, 167, 69, 0.25); border-radius: 4px; font-size: 0.78rem;">
+        <span style="color: #4ade80; font-weight: 600;">&#10004; Completed &amp; Merged into {{ focused_project.default_branch }}</span>
+        {% set wi_task_list = wi_tasks.get(wi.id) if wi_tasks is defined else [] %}
+        <span class="muted" style="font-size: 0.72rem;">{{ wi_task_list | length }} task(s) completed</span>
+      </div>
+
+      <details class="wi-done-history-details" style="margin-top: 0.4rem; font-size: 0.76rem;">
+        <summary style="cursor: pointer; color: var(--accent); user-select: none; padding: 0.2rem 0;">
+          &#128065; View Completed Spec, Tasks Checklist &amp; Agent Output &darr;
+        </summary>
+        <div style="margin-top: 0.4rem;">
+      {% endif %}
+
       {% if wi.description %}
       <div class="wi-spec-container" style="margin: 0.45rem 0;">
-        <details class="wi-spec-details" {% if wi.description | length < 250 %}open{% endif %} style="background: rgba(0,0,0,0.22); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0.4rem 0.65rem; font-size: 0.82rem;">
+        <details class="wi-spec-details" {% if wi.status != 'DONE' and wi.description | length < 250 %}open{% endif %} style="background: rgba(0,0,0,0.22); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0.4rem 0.65rem; font-size: 0.82rem;">
           <summary style="cursor: pointer; color: var(--text-secondary); font-weight: 600; font-size: 0.76rem; user-select: none;">
             📋 Client Specification &amp; Requirements
           </summary>
@@ -169,29 +183,46 @@
       {% set wi_task_list = wi_tasks.get(wi.id) if wi_tasks is defined else None %}
       {% if wi_task_list %}
       {% set done_tasks = wi_task_list | selectattr('status', 'equalto', 'DONE') | list %}
-      <details class="plan-checklist-details" open style="margin: 0.5rem 0; background: rgba(14, 18, 27, 0.7); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0.4rem 0.65rem;">
+      <details class="plan-checklist-details" {% if wi.status != 'DONE' %}open{% endif %} style="margin: 0.5rem 0; background: rgba(14, 18, 27, 0.7); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0.4rem 0.65rem;">
         <summary style="cursor: pointer; font-size: 0.78rem; font-weight: 600; color: var(--accent); display: flex; align-items: center; justify-content: space-between; user-select: none;">
           <span>&#128203; Step-by-Step Implementation Tasks</span>
           <span class="muted" style="font-size: 0.72rem; font-weight: normal;">{{ done_tasks | length }} / {{ wi_task_list | length }} done</span>
         </summary>
         <div style="margin-top: 0.45rem; display: flex; flex-direction: column; gap: 0.35rem;">
           {% for t in wi_task_list %}
-          <div class="task-step-row" style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.3rem 0.45rem; background: rgba(0,0,0,0.25); border-radius: 4px; font-size: 0.8rem;">
-            <div style="display: flex; align-items: center; gap: 0.45rem; flex: 1;">
-              <form method="post" action="/tasks/{{ t.id }}/toggle" hx-post="/tasks/{{ t.id }}/toggle" hx-target="#work-items-panel" hx-swap="innerHTML" style="margin: 0;">
-                <input type="checkbox" onchange="this.form.requestSubmit()" {% if t.status == 'DONE' %}checked{% endif %} style="cursor: pointer;">
-              </form>
-              <span style="{% if t.status == 'DONE' %}text-decoration: line-through; color: var(--muted);{% else %}color: var(--text);{% endif %} font-weight: 500;">
-                {{ t.title }}
-              </span>
-              {% if t.status == 'IN_PROGRESS' %}
-              <span class="tag tag-commits" style="font-size: 0.7rem;">&#9889; Running</span>
-              {% endif %}
+          {% set task_run = task_runs.get(t.id) if task_runs is defined else None %}
+          <div class="task-step-card" style="display: flex; flex-direction: column; gap: 0.25rem; padding: 0.35rem 0.5rem; background: rgba(0,0,0,0.25); border: 1px solid {% if t.status == 'DONE' %}rgba(40, 167, 69, 0.2){% elif t.status == 'IN_PROGRESS' %}rgba(56, 189, 248, 0.3){% else %}rgba(255,255,255,0.05){% endif %}; border-radius: 4px; font-size: 0.8rem;">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;">
+              <div style="display: flex; align-items: center; gap: 0.45rem; flex: 1;">
+                <form method="post" action="/tasks/{{ t.id }}/toggle?source=work-items" hx-post="/tasks/{{ t.id }}/toggle?source=work-items" hx-target="#work-items-panel" hx-swap="innerHTML" style="margin: 0;">
+                  <input type="hidden" name="source_panel" value="work-items">
+                  <input type="checkbox" onchange="this.form.requestSubmit()" {% if t.status == 'DONE' %}checked{% endif %} style="cursor: pointer;">
+                </form>
+                <span style="{% if t.status == 'DONE' %}text-decoration: line-through; color: var(--muted);{% else %}color: var(--text);{% endif %} font-weight: 500;">
+                  {{ t.title }}
+                </span>
+                {% if t.status == 'IN_PROGRESS' %}
+                <span class="tag tag-commits" style="font-size: 0.7rem;">&#9889; Running</span>
+                {% endif %}
+              </div>
+              <div style="display: flex; align-items: center; gap: 0.35rem;">
+                {% if task_run %}
+                <button type="button" class="btn-small btn-secondary" style="font-size: 0.7rem; padding: 0.15rem 0.4rem; color: #38bdf8; border-color: rgba(56, 189, 248, 0.4);" hx-get="/runs/{{ task_run.id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML" onclick="document.getElementById('runs-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })" title="Inspect full agent traces and file edits for this task in Run #{{ task_run.id }}">&#128065; Inspect Run #{{ task_run.id }}</button>
+                {% endif %}
+                {% if t.status != 'DONE' and wi.kind in ('feature', 'bug', 'refactor') %}
+                <form method="post" action="/work-items/{{ wi.id }}/tasks/{{ t.id }}/run" hx-post="/work-items/{{ wi.id }}/tasks/{{ t.id }}/run" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals,tasks" style="margin: 0;">
+                  <button type="submit" class="btn-small btn-secondary" style="font-size: 0.72rem; padding: 0.15rem 0.45rem;" title="Run only this step with the agent">&#9889; Run Step</button>
+                </form>
+                {% endif %}
+              </div>
             </div>
-            {% if t.status != 'DONE' and wi.kind in ('feature', 'bug', 'refactor') %}
-            <form method="post" action="/work-items/{{ wi.id }}/tasks/{{ t.id }}/run" hx-post="/work-items/{{ wi.id }}/tasks/{{ t.id }}/run" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals" style="margin: 0;">
-              <button type="submit" class="btn-small btn-secondary" style="font-size: 0.72rem; padding: 0.15rem 0.45rem;" title="Run only this step with the agent">&#9889; Run Step</button>
-            </form>
+            {% if task_run and task_run.summary_text %}
+            <details style="padding-left: 1.6rem; font-size: 0.74rem;">
+              <summary style="cursor: pointer; color: var(--accent); user-select: none;">
+                &#128221; View Task Summary &amp; Output &darr;
+              </summary>
+              <div style="margin-top: 0.3rem; padding: 0.45rem 0.6rem; background: rgba(0,0,0,0.4); border-radius: 4px; font-size: 0.74rem; white-space: pre-wrap; font-family: monospace; line-height: 1.4; color: #e2e8f0; max-height: 200px; overflow-y: auto;">{{ task_run.summary_text }}</div>
+            </details>
             {% endif %}
           </div>
           {% endfor %}
@@ -225,8 +256,13 @@
           <div class="run-error-inline" style="margin-top: 0.25rem;">{{ latest_run.error_message }}</div>
           {% endif %}
           <div style="margin-top: 0.5rem; display: flex; gap: 0.5rem;">
-            <button type="button" class="btn-small btn-secondary" hx-get="/runs/{{ latest_run.id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML">Inspect Full Agent Traces &rarr;</button>
+            <button type="button" class="btn-small btn-secondary" hx-get="/runs/{{ latest_run.id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML" onclick="document.getElementById('runs-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })">Inspect Full Agent Traces &rarr;</button>
           </div>
+        </div>
+      </details>
+      {% endif %}
+
+      {% if wi.status == 'DONE' %}
         </div>
       </details>
       {% endif %}

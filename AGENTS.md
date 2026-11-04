@@ -126,3 +126,21 @@ When documents conflict:
 5. Historical documents in docs/archive/
 
 Never implement features from historical documents unless the user explicitly asks.
+
+<!-- START_TESSELLA_RULES -->
+## In-Repo Coding Rules (Synced from Obsidian)
+
+# Tessalight — Coding Rules for IDE Agents (.cursorrules)
+# Synced from Obsidian on 2026-11-01 16:49:17
+
+## Architecture Principles
+- Local-first & Cost-free: Never introduce paid cloud APIs or external docker services.
+- Safe Subprocess: Always use shell=False with fixed argument arrays.
+- Git Integrity: Never run automated merge, rebase, or push without human review.
+- Test Verification: Ensure automated test suite passes before proposing changes.
+
+## Approved Decisions & Constraints
+- 2026-10-27 — Cockpit Aesthetic Overhaul, Client Feature Intake & Safe Architecture Pre-Planning
+- 2026-10-28 — Granular Plan Execution, Worktree Safety Net, Client Release Reports & Test Fix Dispatch
+- 2026-10-29 — Live Test Streaming, Merge Pre-Flight Assistant, Client PDF/HTML Export & Safe Worktree Archiving
+<!-- END_TESSELLA_RULES -->

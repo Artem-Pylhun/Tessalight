@@ -47,6 +47,7 @@ def build_adapter_for_run(
             vault_root=settings.vault_root,
             db_path=settings.db_path,
             run_id=run_id,
+            timeout=getattr(settings, "run_timeout_seconds", 600),
         )
     if clean == "hermes":
         return HermesAgentAdapter(

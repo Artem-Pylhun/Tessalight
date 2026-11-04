@@ -95,7 +95,7 @@ async def create_task(
 
 
 @router.post("/{task_id}/toggle")
-def toggle_task(
+async def toggle_task(
     task_id: int,
     request: Request,
     conn: sqlite3.Connection = Depends(get_db),
@@ -109,7 +109,14 @@ def toggle_task(
     if is_htmx(request):
         ctx = build_dashboard_context(conn, settings)
         target = request.headers.get("HX-Target", "")
-        template_name = "partials/work_items.html" if "work-items" in target else "partials/tasks.html"
+        source = request.query_params.get("source", "")
+        if not source:
+            try:
+                form = await request.form()
+                source = str(form.get("source_panel", ""))
+            except Exception:
+                pass
+        template_name = "partials/work_items.html" if ("work-items" in target or source == "work-items") else "partials/tasks.html"
         return templates.TemplateResponse(
             request=request,
             name=template_name,

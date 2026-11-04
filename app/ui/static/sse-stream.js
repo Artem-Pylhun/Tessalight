@@ -6,19 +6,33 @@
   'use strict';
 
   var activeStreams = {};
+  var streamBuffers = {};
 
   function initStreams() {
     var streamElements = document.querySelectorAll('[data-stream-run-id]');
     streamElements.forEach(function(el) {
       var runId = el.getAttribute('data-stream-run-id');
-      if (!runId || activeStreams[runId]) return;
+      if (!runId) return;
 
       var streamBox = el.querySelector('.live-stream-box') || document.getElementById('live-stream-' + runId);
       var textEl = streamBox ? streamBox.querySelector('.stream-text') : null;
 
+      // If stream buffer already exists in memory and DOM element is empty/shorter, re-sync text!
+      if (textEl && streamBuffers[runId] && textEl.textContent.length < streamBuffers[runId].length) {
+        textEl.textContent = streamBuffers[runId];
+        if (streamBox) {
+          streamBox.scrollTop = streamBox.scrollHeight;
+        }
+      }
+
+      if (activeStreams[runId]) return;
+
       try {
         var source = new EventSource('/runs/' + runId + '/stream');
         activeStreams[runId] = source;
+        if (!streamBuffers[runId] && textEl && textEl.textContent) {
+          streamBuffers[runId] = textEl.textContent;
+        }
 
         source.addEventListener('trace', function(e) {
           try {
@@ -35,10 +49,21 @@
               line = '\n' + ev.payload_snippet;
             }
 
-            if (textEl && line) {
-              textEl.textContent += line;
-              if (streamBox) {
-                streamBox.scrollTop = streamBox.scrollHeight;
+            if (line) {
+              streamBuffers[runId] = (streamBuffers[runId] || '') + line;
+
+              // Dynamically find streamBox in the current DOM in case HTMX swapped it
+              var currentBox = document.getElementById('live-stream-' + runId) ||
+                (document.querySelector('[data-stream-run-id="' + runId + '"] .live-stream-box'));
+              if (currentBox) {
+                var currentText = currentBox.querySelector('.stream-text');
+                if (currentText) {
+                  var isNearBottom = (currentBox.scrollHeight - currentBox.clientHeight - currentBox.scrollTop) <= 60;
+                  currentText.textContent = streamBuffers[runId];
+                  if (isNearBottom) {
+                    currentBox.scrollTop = currentBox.scrollHeight;
+                  }
+                }
               }
             }
           } catch (err) {}
@@ -77,22 +102,15 @@
   }
 
   function refreshPanels() {
-    // Trigger auto-refresh for work-items and runs panels
     setTimeout(function() {
-      var wiPanel = document.getElementById('work-items-panel');
-      if (wiPanel) {
-        var refreshBtn = wiPanel.querySelector('[data-auto-refresh]');
-        if (refreshBtn) {
-          refreshBtn.click();
-        } else {
-          // Trigger HTMX refresh if htmxLite is present
-          if (window.htmxLite && window.htmxLite.refresh) {
-            window.htmxLite.refresh();
-          } else {
-            var event = new CustomEvent('tessella:refresh', { bubbles: true });
-            document.dispatchEvent(event);
-          }
-        }
+      if (window.htmxLite && window.htmxLite.refreshPanels) {
+        window.htmxLite.refreshPanels('approvals,runs,work-items,tasks');
+      } else {
+        var event = new CustomEvent('tessella:refresh', {
+          bubbles: true,
+          detail: { panels: 'approvals,runs,work-items,tasks' }
+        });
+        document.dispatchEvent(event);
       }
     }, 400);
   }
@@ -115,16 +133,21 @@
       source.addEventListener('start', function(e) {
         try {
           var d = JSON.parse(e.data);
-          if (output) output.textContent = '▶ Executing: ' + d.command + '\n\n';
+          var curOutput = document.getElementById('test-stream-output-' + wiId) || output;
+          if (curOutput) curOutput.textContent = '▶ Executing: ' + d.command + '\n\n';
         } catch(err) {}
       });
 
       source.addEventListener('log', function(e) {
         try {
           var d = JSON.parse(e.data);
-          if (output) {
-            output.textContent += d.line + '\n';
-            output.scrollTop = output.scrollHeight;
+          var curOutput = document.getElementById('test-stream-output-' + wiId) || output;
+          if (curOutput) {
+            var isNearBottom = (curOutput.scrollHeight - curOutput.clientHeight - curOutput.scrollTop) <= 60;
+            curOutput.textContent += d.line + '\n';
+            if (isNearBottom) {
+              curOutput.scrollTop = curOutput.scrollHeight;
+            }
           }
         } catch(err) {}
       });
@@ -132,13 +155,14 @@
       source.addEventListener('result', function(e) {
         try {
           var d = JSON.parse(e.data);
-          if (status) {
+          var curStatus = document.getElementById('test-stream-status-' + wiId) || status;
+          if (curStatus) {
             if (d.passed) {
-              status.textContent = '✔ Passed (' + (d.duration_ms / 1000).toFixed(2) + 's)';
-              status.style.color = '#34d399';
+              curStatus.textContent = '✔ Passed (' + (d.duration_ms / 1000).toFixed(2) + 's)';
+              curStatus.style.color = '#34d399';
             } else {
-              status.textContent = '✖ Failed (Exit ' + d.exit_code + ')';
-              status.style.color = '#f87171';
+              curStatus.textContent = '✖ Failed (Exit ' + d.exit_code + ')';
+              curStatus.style.color = '#f87171';
             }
           }
         } catch(err) {}
@@ -151,8 +175,9 @@
 
       source.addEventListener('error', function(e) {
         source.close();
-        if (status) {
-          status.textContent = 'Execution finished or disconnected';
+        var curStatus = document.getElementById('test-stream-status-' + wiId) || status;
+        if (curStatus) {
+          curStatus.textContent = 'Execution finished or disconnected';
         }
       });
     } catch(err) {
@@ -163,6 +188,6 @@
   document.addEventListener('DOMContentLoaded', initStreams);
   document.addEventListener('htmx:afterSwap', initStreams);
   document.addEventListener('htmxLite:afterSwap', initStreams);
-  // Also poll DOM occasionally in case HTMX replaced content
+  // Also poll DOM occasionally in case dynamic content was injected
   setInterval(initStreams, 1500);
 })();

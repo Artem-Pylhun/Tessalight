@@ -56,7 +56,9 @@ def detect_worktree_test_runner(worktree_path: Path, project_test_command: str =
         or (worktree_path / "setup.py").exists()
     ):
         if shutil.which("uv"):
-            return "uv run pytest"
+            if shutil.which('pytest'):
+                return 'pytest'
+            return 'uv run --no-sync pytest'
         return "pytest"
 
     # 3. Node.js / TypeScript projects
@@ -820,6 +822,13 @@ class WorktreeService:
         project = self._projects.get_project(item.project_id)
         repo_path = self._projects.resolve_project_repo(project)
 
+        remotes_res = run_git(repo_path, ["remote"])
+        if remotes_res.returncode != 0 or remote not in remotes_res.stdout.split():
+            raise ValidationError(
+                f"No remote repository '{remote}' configured for this project. "
+                "Push is only available for repositories with a configured remote Git origin."
+            )
+
         # Ensure changes in worktree are committed before pushing
         if item.worktree_path:
             wt_path = Path(item.worktree_path).resolve()
@@ -1099,24 +1108,10 @@ class WorktreeService:
         branch_name = item.branch_name or self.build_branch_name(item)
         validate_git_ref(branch_name)
 
-        # 1. Guard against active sessions or running background runs
+        # 1. Guard against running background runs
         normalized_wt = (
             normalize_working_directory(item.worktree_path) if item.worktree_path else ""
         )
-        open_sess = self._conn.execute(
-            """
-            SELECT id, session_kind, status FROM agent_sessions
-            WHERE status IN ('ACTIVE', 'PAUSED')
-              AND (work_item_id = ? OR (working_directory != '' AND (working_directory = ? OR working_directory = ?)))
-            LIMIT 1
-            """,
-            (work_item_id, normalized_wt, item.worktree_path or ""),
-        ).fetchone()
-        if open_sess is not None:
-            raise ConflictError(
-                f"Cannot merge while {open_sess['session_kind']} session {open_sess['id']} is {open_sess['status']}."
-            )
-
         non_terminal_run = self._conn.execute(
             """
             SELECT id, status FROM runs
@@ -1130,6 +1125,21 @@ class WorktreeService:
             raise ConflictError(
                 f"Cannot merge while run {non_terminal_run['id']} is {non_terminal_run['status']}."
             )
+
+        # End any open coding/research sessions for this work item before merging
+        open_sess_rows = self._conn.execute(
+            """
+            SELECT id FROM agent_sessions
+            WHERE status IN ('ACTIVE', 'PAUSED')
+              AND (work_item_id = ? OR (working_directory != '' AND (working_directory = ? OR working_directory = ?)))
+            """,
+            (work_item_id, normalized_wt, item.worktree_path or ""),
+        ).fetchall()
+        if open_sess_rows:
+            from app.services.sessions import SessionService
+            sess_svc = SessionService(self._conn, self._settings)
+            for row in open_sess_rows:
+                sess_svc.end_session(row["id"])
 
         # 2. Guard primary repository checkout
         self._verify_primary_repo_on_default_branch(repo_path, default_branch)

@@ -237,6 +237,16 @@ def build_dashboard_context(
             if t.work_item_id:
                 wi_tasks.setdefault(t.work_item_id, []).append(t)
 
+        # Index latest runs by task ID
+        import re
+        task_runs: dict[int, Any] = {}
+        for r in runs:
+            m = re.search(r"Execute Task #(\d+):", r.prompt_text or "")
+            if m:
+                tid = int(m.group(1))
+                if tid not in task_runs:
+                    task_runs[tid] = r
+
         # Dynamically include BriefingService once Stage 6 module is present
         try:
             from app.services.briefing import BriefingService
@@ -263,9 +273,11 @@ def build_dashboard_context(
         "wi_plans": wi_plans if focused is not None else {},
         "wi_runs": wi_runs if focused is not None else {},
         "wi_tasks": wi_tasks if focused is not None else {},
+        "task_runs": task_runs if focused is not None else {},
         "settings": settings,
         "code_root": str(settings.code_root or ""),
         "vault_root": str(settings.vault_root or ""),
+        "run_timeout_seconds": getattr(settings, "run_timeout_seconds", 600),
         "pending_approvals_count": pending_approvals_count,
         "open_tasks_count": open_tasks_count,
         "active_runs_count": active_runs_count,

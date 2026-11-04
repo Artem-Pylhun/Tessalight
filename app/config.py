@@ -167,6 +167,7 @@ class Settings:
     agy_bin: str = "agy"
     agy_effort: str = ""
     max_concurrent_runs: int = 2
+    run_timeout_seconds: int = 600
 
     def __post_init__(self) -> None:
         validate_loopback_host(self.host)
@@ -199,6 +200,7 @@ class Settings:
         agy_bin: str | None = None,
         agy_effort: str | None = None,
         max_concurrent_runs: int | None = None,
+        run_timeout_seconds: int | None = None,
     ) -> Settings:
         load_dotenv()
 
@@ -286,6 +288,12 @@ class Settings:
         resolved_max_concurrent = (
             int(raw_max_concurrent) if raw_max_concurrent is not None else 2
         )
+        raw_timeout = (
+            run_timeout_seconds
+            if run_timeout_seconds is not None
+            else os.environ.get("TESSELLA_RUN_TIMEOUT_SECONDS")
+        )
+        resolved_timeout = int(raw_timeout) if raw_timeout is not None else 600
 
         return cls(
             data_dir=resolved_data_dir,
@@ -302,6 +310,7 @@ class Settings:
             agy_bin=resolved_agy_bin,
             agy_effort=resolved_agy_effort,
             max_concurrent_runs=resolved_max_concurrent,
+            run_timeout_seconds=resolved_timeout,
         )
 
     def resolve_repo_path(self, raw_repo_path: str) -> Path:

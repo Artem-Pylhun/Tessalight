@@ -212,7 +212,7 @@ async def continue_work_item(
     adapter_name = str(data.get("adapter_name", "")).strip() or project.preferred_adapter or "noop"
 
     if wi.kind in (WorkItemKind.FEATURE, WorkItemKind.BUG, WorkItemKind.REFACTOR):
-        if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING):
+        if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING, WorkItemStatus.DONE, WorkItemStatus.ABANDONED):
             wi = wi_svc.transition_status(wi.id, WorkItemStatus.READY, actor=ActorType.HUMAN)
         if wi.status == WorkItemStatus.READY:
             wi = wi_svc.transition_status(wi.id, WorkItemStatus.IN_PROGRESS, actor=ActorType.HUMAN)
@@ -538,7 +538,7 @@ async def implement_plan_for_work_item(
         plan_steps_text = wi.description or wi.title
 
     # 2. Advance state machine to IN_PROGRESS
-    if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING):
+    if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING, WorkItemStatus.DONE, WorkItemStatus.ABANDONED):
         wi = wi_svc.transition_status(
             wi.id,
             WorkItemStatus.READY,
@@ -968,7 +968,7 @@ async def dispatch_review_comments_endpoint(
     adapter_name = project.preferred_adapter or "noop"
 
     if wi.kind in (WorkItemKind.FEATURE, WorkItemKind.BUG, WorkItemKind.REFACTOR):
-        if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING):
+        if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING, WorkItemStatus.DONE, WorkItemStatus.ABANDONED):
             wi = wi_svc.transition_status(wi.id, WorkItemStatus.READY, actor=ActorType.HUMAN)
         if wi.status == WorkItemStatus.READY:
             wi = wi_svc.transition_status(wi.id, WorkItemStatus.IN_PROGRESS, actor=ActorType.HUMAN)
@@ -1210,7 +1210,7 @@ async def run_single_task_step(
     project = ProjectService(conn, settings).get_project(wi.project_id)
     adapter_name = project.preferred_adapter or "noop"
 
-    if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING):
+    if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING, WorkItemStatus.DONE, WorkItemStatus.ABANDONED):
         wi = wi_svc.transition_status(wi.id, WorkItemStatus.READY, actor=ActorType.HUMAN)
     if wi.status == WorkItemStatus.READY:
         wi = wi_svc.transition_status(wi.id, WorkItemStatus.IN_PROGRESS, actor=ActorType.HUMAN)
@@ -1257,6 +1257,10 @@ async def run_single_task_step(
     else:
         adapter = build_adapter_for_run(adapter_name, settings, run.id)
         executed = runs_svc.execute_with_adapter(run.id, adapter)
+        if executed.status == RunStatus.COMPLETED:
+            task_svc.update_task_status(task_id, TaskStatus.DONE)
+        elif executed.status in (RunStatus.FAILED, RunStatus.CANCELLED):
+            task_svc.update_task_status(task_id, TaskStatus.OPEN)
 
     if is_htmx(request):
         ctx = build_dashboard_context(conn, settings)

@@ -27,11 +27,22 @@
       <span class="muted" style="font-size: 0.75rem;">Path to your Obsidian vault root (e.g. <code>S:\Coding</code>). Vault access is strictly path-jailed.</span>
     </div>
 
+    <div style="margin-bottom: 0.65rem;">
+      <label style="display: block; font-size: 0.8rem; font-weight: 500; margin-bottom: 0.25rem;">
+        Agent Turn Timeout (seconds) (<code>TESSELLA_RUN_TIMEOUT_SECONDS</code>)
+      </label>
+      <div style="display: flex; gap: 0.4rem; align-items: center;">
+        <input type="number" id="setting_timeout" name="run_timeout_seconds" value="{{ run_timeout_seconds or 600 }}" min="30" max="3600" step="30" style="flex: 1;">
+        <span class="muted" style="font-size: 0.8rem; white-space: nowrap;">sec (~{{ ((run_timeout_seconds or 600) / 60) | round(1) }} min)</span>
+      </div>
+      <span class="muted" style="font-size: 0.75rem;">Max execution time per agent turn. Default is 600s (10 min). Increase to 900s–1800s for large tasks.</span>
+    </div>
+
     <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-top: 0.5rem; flex-wrap: wrap;">
       {% if focused_project %}
       <button type="button" class="btn-small btn-secondary" hx-post="/projects/{{ focused_project.id }}/rules-sync" hx-target="#approvals-panel" hx-swap="innerHTML" title="Compile approved Obsidian decisions into docs/DECISIONS.md &amp; .cursorrules">&#128260; Sync In-Repo Rules</button>
       {% endif %}
-      <button type="submit" class="btn-small btn-primary">&#128190; Save Environment Roots</button>
+      <button type="submit" class="btn-small btn-primary">&#128190; Save Settings</button>
     </div>
   </form>
 </details>

@@ -150,9 +150,9 @@
 
     try {
       recognition = new SpeechRecognition();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = navigator.language || 'en-US';
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      recognition.lang = 'en-US';
 
       recognition.onstart = function() {
         isListening = true;
@@ -191,7 +191,9 @@
       };
 
       recognition.onerror = function(event) {
-        if (event.error !== 'no-speech') {
+        if (event.error === 'network') {
+          showToast('Voice network issue in browser: press Win + H for instant Windows dictation', 'warning');
+        } else if (event.error !== 'no-speech') {
           showToast('Voice error: ' + event.error, 'error');
         }
         stopListening();
@@ -228,6 +230,9 @@
     }
 
     // Allow voice shortcuts even if no input target is found!
+    if (targetEl) {
+      targetEl.focus();
+    }
     startListening(btn, targetEl);
   });
 

@@ -54,8 +54,14 @@ ALLOWED_WORK_ITEM_TRANSITIONS: dict[WorkItemStatus, tuple[WorkItemStatus, ...]] 
         WorkItemStatus.IN_PROGRESS,
         WorkItemStatus.ABANDONED,
     ),
-    WorkItemStatus.DONE: (),
-    WorkItemStatus.ABANDONED: (),
+    WorkItemStatus.DONE: (
+        WorkItemStatus.READY,
+        WorkItemStatus.IN_PROGRESS,
+    ),
+    WorkItemStatus.ABANDONED: (
+        WorkItemStatus.READY,
+        WorkItemStatus.IN_PROGRESS,
+    ),
 }
 
 
@@ -75,6 +81,8 @@ class WorkItemService:
         resolved_actor = ActorType(str(actor))
         candidates = ALLOWED_WORK_ITEM_TRANSITIONS[resolved_status]
         if resolved_actor != ActorType.HUMAN:
+            if resolved_status in (WorkItemStatus.DONE, WorkItemStatus.ABANDONED):
+                return ()
             return tuple(s for s in candidates if s != WorkItemStatus.DONE)
         return candidates
 
@@ -181,6 +189,11 @@ class WorkItemService:
             if resolved_target == WorkItemStatus.DONE and resolved_actor != ActorType.HUMAN:
                 raise InvalidTransitionError(
                     "Never mark a work item DONE automatically; only a human may confirm DONE."
+                )
+
+            if current.status in (WorkItemStatus.DONE, WorkItemStatus.ABANDONED) and resolved_actor != ActorType.HUMAN:
+                raise InvalidTransitionError(
+                    "Only a human actor may reopen a DONE or ABANDONED work item."
                 )
 
             updated = self._repo.update_status(work_item_id, resolved_target)

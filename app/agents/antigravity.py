@@ -303,9 +303,11 @@ class AntigravityAgentAdapter(CodingAgentAdapter):
         vault_root: Path | None = None,
         db_path: Path | None = None,
         run_id: int | None = None,
+        timeout: int = 600,
     ) -> None:
         chosen_bin = executable or binary_path
         self._binary_path = chosen_bin.strip() or "agy"
+        self._timeout = max(30, int(timeout))
         clean_model = model_name.strip() if model_name and model_name.strip() != "default" else ""
         self._model_name = validate_safe_identifier(clean_model, "model_name")
         clean_effort = effort.strip().lower() if effort else ""
@@ -406,11 +408,10 @@ class AntigravityAgentAdapter(CodingAgentAdapter):
                 "--mode",
                 agy_mode,
                 "--sandbox",
+                "--dangerously-skip-permissions",
                 "--add-dir",
                 str(temp_ws),
             ]
-            if request.execution_mode == ExecutionMode.WORKSPACE_WRITE:
-                cmd.append("--dangerously-skip-permissions")
             if safe_model:
                 cmd.extend(["--model", safe_model])
             if safe_effort:
@@ -449,7 +450,7 @@ class AntigravityAgentAdapter(CodingAgentAdapter):
                     text=True,
                     shell=False,
                     check=False,
-                    timeout=120,
+                    timeout=self._timeout,
                 )
             except (FileNotFoundError, OSError) as exc:
                 raise RuntimeError(

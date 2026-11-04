@@ -508,6 +508,46 @@ class RunService:
                                 session.status,
                                 native_session_id=result.native_session_id,
                             )
+                    # Auto-complete task if this run was executing a specific task
+                    import re
+                    task_match = re.search(r"Execute Task #(\d+):", run.prompt_text or "")
+                    if task_match:
+                        try:
+                            tid = int(task_match.group(1))
+                            from app.services.tasks import TaskService
+                            task_svc = TaskService(self._conn)
+                            task_svc.update_task_status(tid, TaskStatus.DONE)
+                            if run.work_item_id:
+                                from app.services.work_items import WorkItemService
+                                from app.services.git_info import run_git
+                                wi_obj = WorkItemService(self._conn).get_work_item(run.work_item_id)
+                                if wi_obj.worktree_path and Path(wi_obj.worktree_path).exists():
+                                    wt_p = Path(wi_obj.worktree_path)
+                                    st_res = run_git(wt_p, ["status", "--porcelain"])
+                                    if st_res.returncode == 0 and st_res.stdout.strip():
+                                        run_git(wt_p, ["add", "-A"])
+                                        t_item = task_svc.get_task(tid)
+                                        t_name = t_item.title if t_item else f"Step #{tid}"
+                                        run_git(wt_p, ["commit", "-m", f"Task #{tid}: {t_name}"])
+                        except Exception:
+                            pass
+                    elif run.work_item_id:
+                        try:
+                            from app.services.tasks import TaskService
+                            task_svc = TaskService(self._conn)
+                            for t in task_svc.list_tasks(run.project_id, work_item_id=run.work_item_id, status=TaskStatus.IN_PROGRESS):
+                                task_svc.update_task_status(t.id, TaskStatus.DONE)
+                            from app.services.work_items import WorkItemService
+                            from app.services.git_info import run_git
+                            wi_obj = WorkItemService(self._conn).get_work_item(run.work_item_id)
+                            if wi_obj.worktree_path and Path(wi_obj.worktree_path).exists():
+                                wt_p = Path(wi_obj.worktree_path)
+                                st_res = run_git(wt_p, ["status", "--porcelain"])
+                                if st_res.returncode == 0 and st_res.stdout.strip():
+                                    run_git(wt_p, ["add", "-A"])
+                                    run_git(wt_p, ["commit", "-m", f"Step: {run.prompt_text[:60] if run.prompt_text else 'Update'}"])
+                        except Exception:
+                            pass
 
                 safe_summary, _ = redact_secrets(result.summary_text)
                 completed = self._repo.finalize(
@@ -535,6 +575,23 @@ class RunService:
                     {"blocked": err_msg},
                 )
             self.record_trace(run.id, TraceEventType.ERROR, {"error": err_msg})
+            # Reset running tasks back to OPEN on failure
+            import re
+            task_match = re.search(r"Execute Task #(\d+):", run.prompt_text or "")
+            if task_match:
+                try:
+                    tid = int(task_match.group(1))
+                    from app.services.tasks import TaskService
+                    TaskService(self._conn).update_task_status(tid, TaskStatus.OPEN)
+                except Exception:
+                    pass
+            elif run.work_item_id:
+                try:
+                    from app.services.tasks import TaskService
+                    for t in TaskService(self._conn).list_tasks(run.project_id, work_item_id=run.work_item_id, status=TaskStatus.IN_PROGRESS):
+                        TaskService(self._conn).update_task_status(t.id, TaskStatus.OPEN)
+                except Exception:
+                    pass
             failed = self._repo.finalize(
                 run.id,
                 status=RunStatus.FAILED,

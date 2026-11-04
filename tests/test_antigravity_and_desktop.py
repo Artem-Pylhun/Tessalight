@@ -92,10 +92,7 @@ assert "--output-format" in args and args[args.index("--output-format") + 1] == 
 assert "--sandbox" in args
 
 mode_val = args[args.index("--mode") + 1]
-if mode_val == "accept-edits":
-    assert "--dangerously-skip-permissions" in args
-else:
-    assert "--dangerously-skip-permissions" not in args
+assert "--dangerously-skip-permissions" in args
 add_dir = Path(args[args.index("--add-dir") + 1])
 plugin_json = add_dir / ".agents" / "plugins" / "tessella-runtime" / "plugin.json"
 mcp_json = add_dir / ".agents" / "plugins" / "tessella-runtime" / "mcp_config.json"

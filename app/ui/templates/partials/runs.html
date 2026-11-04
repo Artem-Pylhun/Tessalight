@@ -67,7 +67,7 @@
 </ul>
 
 {% if ns.has_active %}
-<div class="live-poll-banner" hx-get="/runs?project_id={{ focused_project.id }}" hx-trigger="every 2s" hx-target="#runs-panel" hx-swap="innerHTML" data-refresh-panels="approvals,work-items">
+<div class="live-poll-banner" hx-get="/runs?project_id={{ focused_project.id }}" hx-trigger="every 2s" hx-target="#runs-panel" hx-swap="innerHTML" data-refresh-panels="approvals,work-items,tasks">
   <span class="dot-live"></span> Agent run active — auto-syncing workspace...
 </div>
 {% endif %}

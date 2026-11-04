@@ -153,10 +153,12 @@ def run_git(
     return subprocess.run(
         ["git", *safe_args],
         cwd=str(repo_path),
+        stdin=subprocess.DEVNULL,
         shell=False,
         capture_output=True,
         text=True,
         check=False,
+        timeout=20,
     )
 
 
