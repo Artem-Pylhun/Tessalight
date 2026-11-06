@@ -102,22 +102,32 @@ Start local server on port `11434` (or any custom port) with OpenAI API compatib
 
 ---
 
-### Step 2: Install Hermes CLI
+### Step 2: Install Hermes Agent CLI
 
-Hermes CLI can be installed via `uv`, `pipx`, or `pip`:
+> [!NOTE]
+> The official package from Nous Research is **`hermes-agent`** (not `hermes-cli`), which registers the `hermes` executable entrypoint.
 
-```bash
-# Using uv (recommended)
-uv tool install hermes-cli
+Choose one of the official installation methods:
 
-# Or using pipx
-pipx install hermes-cli
-
-# Or in an active virtual environment
-pip install hermes-cli
+#### Option A: Official Windows Installer (Recommended for PowerShell)
+Run this command in Windows PowerShell:
+```powershell
+iex (irm https://hermes-agent.nousresearch.com/install.ps1)
 ```
 
-Verify that the CLI is accessible from your terminal:
+#### Option B: Via `uv tool` from GitHub
+```powershell
+uv tool install git+https://github.com/NousResearch/hermes-agent.git
+```
+
+#### Option C: Via `pip` / `pipx`
+```bash
+pip install hermes-agent
+# or
+pipx install hermes-agent
+```
+
+Verify that the CLI executable is accessible from your terminal:
 ```bash
 hermes --version
 ```
