@@ -136,7 +136,26 @@ If the binary is placed in a custom directory (e.g. `%USERPROFILE%\.local\bin\he
 
 ---
 
-### Step 3: Configure Tessella Environment
+### Step 3: Interactive Wizard (`hermes setup`) Reference
+
+During initial installation (or when running `hermes setup`), Hermes walks you through an interactive configuration prompt. Use this cheat sheet to ensure a clean, cost-free, and local-first setup compatible with Tessella:
+
+| Prompt | Recommended Choice | Rationale for Tessella |
+| :--- | :--- | :--- |
+| **Import setup from Claude / Cursor?** | **`2. No`** | Tessella manages agent instructions, `.cursorrules`, and `AGENTS.md` directly. |
+| **How would you like to set up Hermes?** | **`2. Full setup`** or **`3. Blank Slate`** | Gives full control to use your local Ollama/vLLM endpoint without cloud dependencies. *(Use `1. Quick Setup` only if testing with Nous's free hosted portal).* |
+| **Terminal Backend** | **`1. Local`** *(or keep current `7`)* | Tessella uses native Git worktrees (`worktrees/wi-X/`) for filesystem isolation; Docker/cloud sandboxes are unnecessary. |
+| **Messaging Platforms** | **Press `Enter`** *(skip all)* | Tessella manages runs and human interaction via its own local Web/Desktop Cockpit. |
+| **Install Gateway Service (Auto-start on login)?** | **`2. No`** | Tessella executes Hermes on-demand via `subprocess.run(shell=False)`. A background Windows daemon is not needed. |
+| **Tool Configuration (CLI)** | **Disable `8`, `11`, `23`** | Turn off **Image Generation (`8`)**, **Text-to-Speech (`11`)**, and **Computer Use (`23`)** to avoid prompts for paid external API keys. Keep **`3. Terminal`**, **`4. Files`**, **`5. Code Execution`**, and **`19. Clarifying Questions`** enabled. |
+| **Browser Provider** | **`1. Local Browser`** | Uses bundled headless Chromium for zero-cost web browsing. |
+| **Vision Backend** | **`1. Auto`** or **`4. Skip`** | Auto-detects based on your active LLM without requiring auxiliary keys. |
+| **Web Search Provider** | **`4. DuckDuckGo (ddgs)`** *(or `17. Skip`)* | Completely free, keyless search powered by the Python `ddgs` package. |
+| **Help improve Hermes (Telemetry)?** | **`2. No thanks`** | Adheres to Tessella's zero-telemetry local-first principle. |
+
+---
+
+### Step 4: Configure Tessella Environment
 
 Open or create `F:\Code\Tessalight\.env` and set the following parameters:
 
