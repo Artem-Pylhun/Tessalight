@@ -70,6 +70,7 @@ async def create_project(
         default_branch=str(data.get("default_branch", "main")),
         test_command=str(data.get("test_command", "")),
         focus=focus_flag,
+        auto_init=True,
     )
 
     if is_htmx(request):

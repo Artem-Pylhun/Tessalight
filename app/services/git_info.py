@@ -123,7 +123,7 @@ def assert_safe_git_args(
             if token in ("-d", "--delete") or token.startswith(("-d", "--delete")):
                 if not allow_safe_branch_delete:
                     raise SecurityViolationError(
-                        "Forbidden Git branch deletion: must be explicitly human-authorized."
+                        "Forbidden destructive Git branch deletion: must be explicitly human-authorized."
                     )
 
     if subcmd == "reset" and "--hard" in rest:

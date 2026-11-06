@@ -257,15 +257,23 @@ class HermesAgentAdapter(CodingAgentAdapter):
 
         try:
             # Build fixed argument array (NO shell=True, NO string interpolation)
-            cmd: list[str] = [self._binary_path]
-            cmd.extend(["run", "--prompt", request.prompt_text])
+            cmd: list[str] = [
+                self._binary_path,
+                "chat",
+                "-q",
+                request.prompt_text,
+                "--oneshot",
+                "--yolo",
+            ]
 
             if safe_model:
-                cmd.extend(["--model", safe_model])
+                cmd.extend(["-m", safe_model])
             if safe_session_id:
-                cmd.extend(["--session", safe_session_id])
-            if mcp_config_path:
-                cmd.extend(["--mcp-config", mcp_config_path])
+                cmd.extend(["--resume", safe_session_id])
+            if self._base_url:
+                cmd.extend(["--base-url", self._base_url])
+            if self._api_key:
+                cmd.extend(["--api-key", self._api_key])
 
             env = dict(os.environ)
             if self._base_url:

@@ -45,6 +45,7 @@ def pick_folder_native(
         root.destroy()
         if selected and str(selected).strip():
             return str(Path(selected).resolve())
+        return None
     except Exception as exc:
         logger.warning("tkinter folder dialog failed or unavailable: %s", exc)
 

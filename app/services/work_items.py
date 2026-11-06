@@ -56,11 +56,9 @@ ALLOWED_WORK_ITEM_TRANSITIONS: dict[WorkItemStatus, tuple[WorkItemStatus, ...]] 
     ),
     WorkItemStatus.DONE: (
         WorkItemStatus.READY,
-        WorkItemStatus.IN_PROGRESS,
     ),
     WorkItemStatus.ABANDONED: (
         WorkItemStatus.READY,
-        WorkItemStatus.IN_PROGRESS,
     ),
 }
 

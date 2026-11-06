@@ -161,7 +161,9 @@ from pathlib import Path
 
 args = sys.argv[1:]
 session_arg = None
-if "--session" in args:
+if "--resume" in args:
+    session_arg = args[args.index("--resume") + 1]
+elif "--session" in args:
     session_arg = args[args.index("--session") + 1]
 
 state_path = Path({str(state_file)!r})

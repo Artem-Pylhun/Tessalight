@@ -99,18 +99,8 @@ import sys, json, os
 
 args = sys.argv[1:]
 # Verify prompt is present
-assert "run" in args
-assert "--prompt" in args
-
-# Verify mcp config file exists and is valid json
-mcp_idx = args.index("--mcp-config")
-mcp_path = args[mcp_idx + 1]
-assert os.path.exists(mcp_path)
-with open(mcp_path, "r", encoding="utf-8") as f:
-    cfg = json.load(f)
-assert "mcpServers" in cfg
-assert "obsidian" in cfg["mcpServers"]
-assert "companion" in cfg["mcpServers"]
+assert "chat" in args
+assert "-q" in args
 
 # Output structured response
 out = {

@@ -148,9 +148,11 @@ def test_push_and_fetch_worktree_branch_lifecycle(
 
     # 1. Test safe push with mock subprocess execution (to avoid MSYS2 NtCreateDirectoryObject in sandbox)
     with patch("app.services.worktrees.run_git") as mock_run_git:
-        mock_run_git.return_value = subprocess.CompletedProcess(
-            args=["git", "push"], returncode=0, stdout="Everything up-to-date", stderr=""
-        )
+        def _mock_push_git(path, args, **kwargs):
+            if "remote" in args:
+                return subprocess.CompletedProcess(args=args, returncode=0, stdout="origin\n", stderr="")
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout="Everything up-to-date", stderr="")
+        mock_run_git.side_effect = _mock_push_git
         push_res = wt_svc.push_worktree_branch(wi.id, remote="origin")
         assert push_res["success"] is True
         assert push_res["branch_name"] == wi.branch_name

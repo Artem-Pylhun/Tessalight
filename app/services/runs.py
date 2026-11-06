@@ -22,6 +22,7 @@ from app.models import (
     RunStatus,
     SessionKind,
     SessionStatus,
+    TaskStatus,
     TraceEvent,
     TraceEventType,
     WorkflowType,
@@ -41,7 +42,9 @@ from app.services import (
 )
 from app.services.approvals import ApprovalService
 from app.services.context_packer import ContextPacker
+from app.services.git_info import run_git
 from app.services.sessions import SessionService
+from app.services.tasks import TaskService
 from app.services.work_items import WorkItemService
 from app.services.worktrees import WorktreeService
 
@@ -514,12 +517,9 @@ class RunService:
                     if task_match:
                         try:
                             tid = int(task_match.group(1))
-                            from app.services.tasks import TaskService
                             task_svc = TaskService(self._conn)
                             task_svc.update_task_status(tid, TaskStatus.DONE)
                             if run.work_item_id:
-                                from app.services.work_items import WorkItemService
-                                from app.services.git_info import run_git
                                 wi_obj = WorkItemService(self._conn).get_work_item(run.work_item_id)
                                 if wi_obj.worktree_path and Path(wi_obj.worktree_path).exists():
                                     wt_p = Path(wi_obj.worktree_path)
@@ -533,13 +533,10 @@ class RunService:
                             pass
                     elif run.work_item_id:
                         try:
-                            from app.services.tasks import TaskService
                             task_svc = TaskService(self._conn)
                             for t in task_svc.list_tasks(run.project_id, work_item_id=run.work_item_id):
                                 if str(t.status) != "DONE":
                                     task_svc.update_task_status(t.id, TaskStatus.DONE)
-                            from app.services.work_items import WorkItemService
-                            from app.services.git_info import run_git
                             wi_obj = WorkItemService(self._conn).get_work_item(run.work_item_id)
                             if wi_obj.worktree_path and Path(wi_obj.worktree_path).exists():
                                 wt_p = Path(wi_obj.worktree_path)

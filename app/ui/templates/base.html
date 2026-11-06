@@ -43,10 +43,10 @@
 
       <form class="adapter-switcher" method="post" action="/projects/{{ focused_project.id }}/adapter" hx-post="/projects/{{ focused_project.id }}/adapter" hx-target="#projects-panel" hx-swap="innerHTML" data-refresh-panels="runs,work-items">
         <label class="switcher-label" for="top-adapter-select">Agent</label>
-        <select id="top-adapter-select" name="preferred_adapter" data-autosubmit="true">
-          <option value="antigravity" {% if focused_project.preferred_adapter == 'antigravity' %}selected{% endif %}>Antigravity (agy)</option>
-          <option value="hermes" {% if focused_project.preferred_adapter == 'hermes' %}selected{% endif %}>Hermes CLI</option>
-          <option value="noop" {% if focused_project.preferred_adapter == 'noop' %}selected{% endif %}>Noop (Test)</option>
+        <select id="top-adapter-select" name="preferred_adapter" data-autosubmit="true" title="Select Coding Agent Adapter">
+          <option value="antigravity" {% if focused_project.preferred_adapter == 'antigravity' %}selected{% endif %}>Antigravity</option>
+          <option value="hermes" {% if focused_project.preferred_adapter == 'hermes' %}selected{% endif %}>Hermes</option>
+          <option value="noop" {% if focused_project.preferred_adapter == 'noop' %}selected{% endif %}>Noop</option>
         </select>
         <noscript><button type="submit" class="btn-small">Save</button></noscript>
       </form>

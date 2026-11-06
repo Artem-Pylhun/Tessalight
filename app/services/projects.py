@@ -42,6 +42,7 @@ class ProjectService:
         default_branch: str = "main",
         test_command: str = "",
         focus: bool = False,
+        auto_init: bool = False,
     ) -> Project:
         clean_name = name.strip()
         if not clean_name:
@@ -62,9 +63,24 @@ class ProjectService:
             raise ValidationError("Repository path cannot be empty.")
 
         try:
-            self._settings.resolve_repo_path(clean_repo_path)
+            resolved_repo = self._settings.resolve_repo_path(clean_repo_path)
         except ConfigError as exc:
             raise ValidationError(str(exc)) from exc
+
+        # Auto-initialize local Git repository if requested and directory does not exist yet
+        if auto_init and not resolved_repo.exists():
+            try:
+                resolved_repo.mkdir(parents=True, exist_ok=True)
+                from app.services.git_info import run_git
+                run_git(resolved_repo, ["init", "-b", clean_branch])
+                (resolved_repo / "README.md").write_text(
+                    f"# {clean_name}\n\nProject initialized by Tessella.\n",
+                    encoding="utf-8",
+                )
+                run_git(resolved_repo, ["add", "-A"])
+                run_git(resolved_repo, ["commit", "-m", "Initial commit"])
+            except Exception:
+                pass
 
         clean_obs_path = obsidian_path.strip()
         if clean_obs_path:
@@ -80,6 +96,19 @@ class ProjectService:
                 raise SecurityViolationError(
                     "Project Obsidian folder escapes the configured VAULT_ROOT."
                 )
+
+        # Auto-initialize Obsidian Vault & Project Folder if vault root is configured
+        if auto_init and self._settings.vault_root is not None:
+            try:
+                v_root = self._settings.vault_root.expanduser().resolve()
+                v_root.mkdir(parents=True, exist_ok=True)
+                (v_root / ".obsidian").mkdir(parents=True, exist_ok=True)
+                obs_proj_rel = clean_obs_path or f"Projects/{clean_name}"
+                proj_vault_dir = (v_root / obs_proj_rel).resolve()
+                if proj_vault_dir.is_relative_to(v_root):
+                    proj_vault_dir.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
 
         slug = slugify(clean_name)
         existing_all = self._repo.list_all()

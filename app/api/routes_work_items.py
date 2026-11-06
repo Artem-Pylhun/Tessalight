@@ -18,10 +18,18 @@ from app.api.deps import (
     wants_json,
 )
 from app.config import Settings
-from app.models import ActorType, ExecutionMode, WorkflowType, WorkItemKind, WorkItemStatus
+from app.models import (
+    ActorType,
+    ExecutionMode,
+    RunStatus,
+    WorkflowType,
+    WorkItemKind,
+    WorkItemStatus,
+)
 from app.services import ValidationError
 from app.services.projects import ProjectService
 from app.services.runs import RunService
+from app.services.tasks import TaskService
 from app.services.work_items import WorkItemService
 
 router = APIRouter(prefix="/work-items", tags=["work_items"])

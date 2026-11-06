@@ -178,15 +178,17 @@ code {
 .adapter-switcher {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.35rem;
   background: var(--subcard);
   border: 1px solid var(--border);
-  padding: 0.2rem 0.5rem;
+  padding: 0.18rem 0.45rem;
   border-radius: var(--radius-sm);
+  flex-shrink: 0;
+  max-width: 100%;
 }
 
 .switcher-label {
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -195,10 +197,17 @@ code {
 .adapter-switcher select {
   border: none;
   background: transparent;
-  padding: 0.15rem 0.25rem;
+  padding: 0.1rem 0.2rem;
+  font-size: 0.78rem;
   font-weight: 600;
   color: var(--accent);
   cursor: pointer;
+  max-width: 110px;
+}
+
+.adapter-switcher select option {
+  background: #182234;
+  color: #f1f5f9;
 }
 
 .btn-ghost {

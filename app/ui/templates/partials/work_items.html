@@ -93,7 +93,7 @@
       {% if wi.status == 'DONE' %}
       <div class="wi-done-badge-strip" style="display: flex; align-items: center; justify-content: space-between; margin-top: 0.4rem; padding: 0.35rem 0.65rem; background: rgba(40, 167, 69, 0.08); border: 1px solid rgba(40, 167, 69, 0.25); border-radius: 4px; font-size: 0.78rem;">
         <span style="color: #4ade80; font-weight: 600;">&#10004; Completed &amp; Merged into {{ focused_project.default_branch }}</span>
-        {% set wi_task_list = wi_tasks.get(wi.id) if wi_tasks is defined else [] %}
+        {% set wi_task_list = (wi_tasks.get(wi.id) if (wi_tasks is defined and wi_tasks) else []) or [] %}
         <span class="muted" style="font-size: 0.72rem;">{{ wi_task_list | length }} task(s) completed</span>
       </div>
 
