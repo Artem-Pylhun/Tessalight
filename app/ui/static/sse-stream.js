@@ -41,7 +41,22 @@
             var evType = ev.event_type || 'TRACE';
             var line = '';
 
-            if (ev.tool_name) {
+            var pData = {};
+            if (ev.payload_json) {
+              try {
+                pData = typeof ev.payload_json === 'string' ? JSON.parse(ev.payload_json) : ev.payload_json;
+              } catch (pe) {}
+            }
+
+            if (pData.text) {
+              line = '\n' + pData.text;
+            } else if (pData.question) {
+              line = '\n[❓ QUESTION] ' + pData.question;
+            } else if (pData.error) {
+              line = '\n[❌ ERROR] ' + pData.error;
+            } else if (pData.title && evType === 'PROPOSAL') {
+              line = '\n[📋 PLAN PROPOSAL] ' + pData.title;
+            } else if (ev.tool_name) {
               line = '\n[' + evType + '] 🔧 ' + ev.tool_name;
             } else if (ev.message) {
               line = '\n[' + evType + '] ' + ev.message;

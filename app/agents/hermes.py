@@ -287,17 +287,47 @@ class HermesAgentAdapter(CodingAgentAdapter):
             cwd = request.working_directory if request.working_directory else None
 
             try:
-                result = subprocess.run(
+                proc = subprocess.Popen(
                     cmd,
                     cwd=cwd,
                     env=env,
-                    capture_output=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
                     text=True,
                     encoding="utf-8",
                     errors="replace",
                     shell=False,
-                    check=False,
                 )
+                stdout_lines: list[str] = []
+                if proc.stdout is not None:
+                    for line in iter(proc.stdout.readline, ""):
+                        stdout_lines.append(line)
+                        cleaned_line = line.rstrip()
+                        if cleaned_line and self._run_id is not None:
+                            try:
+                                from app.services.runs import GLOBAL_RUN_BROADCASTER, TraceEventType
+                                from app.db import utc_now_iso
+                                GLOBAL_RUN_BROADCASTER.broadcast(
+                                    self._run_id,
+                                    {
+                                        "type": "trace",
+                                        "run_id": self._run_id,
+                                        "event": {
+                                            "id": 0,
+                                            "seq": 999,
+                                            "event_type": str(TraceEventType.ASSISTANT_TEXT),
+                                            "payload_json": json.dumps({"text": cleaned_line}),
+                                            "redacted": 0,
+                                            "truncated": 0,
+                                            "created_at": utc_now_iso(),
+                                        },
+                                    },
+                                )
+                            except Exception:
+                                pass
+                stderr_text = proc.stderr.read() if proc.stderr is not None else ""
+                proc.wait()
+                raw_stdout = "".join(stdout_lines)
             except (FileNotFoundError, OSError):
                 return AgentRunResult(
                     summary_text=f"Simulated turn for {request.workflow_type}",
@@ -306,14 +336,14 @@ class HermesAgentAdapter(CodingAgentAdapter):
                     model_name=safe_model or "hermes-simulated",
                 )
 
-            if result.returncode != 0:
-                err_text = (result.stderr or "").strip() or (result.stdout or "").strip() or f"Hermes exited with code {result.returncode}"
+            if proc.returncode != 0:
+                err_text = (stderr_text or "").strip() or (raw_stdout or "").strip() or f"Hermes exited with code {proc.returncode}"
                 safe_err, _ = redact_secrets(err_text)
                 raise RuntimeError(f"Hermes execution failed: {safe_err}")
 
             return parse_hermes_output(
-                result.stdout or "",
-                result.stderr or "",
+                raw_stdout,
+                stderr_text,
                 fallback_model=safe_model or "hermes",
                 fallback_session_id=safe_session_id or None,
             )

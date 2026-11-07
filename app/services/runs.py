@@ -568,6 +568,8 @@ class RunService:
                 )
                 return completed
         except Exception as exc:
+            import traceback
+            traceback.print_exc()
             duration_ms = max(0, (time.perf_counter_ns() - start_ns) // 1_000_000)
             err_msg, _ = redact_secrets(str(exc))
             if isinstance(exc, SecurityViolationError):
