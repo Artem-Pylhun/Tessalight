@@ -395,6 +395,8 @@ class RunService:
                         cwd=run.working_directory,
                         capture_output=True,
                         text=True,
+                        encoding="utf-8",
+                        errors="replace",
                         shell=False,
                         check=False,
                     )
@@ -423,6 +425,8 @@ class RunService:
                         cwd=run.working_directory,
                         capture_output=True,
                         text=True,
+                        encoding="utf-8",
+                        errors="replace",
                         shell=False,
                         check=False,
                     )

@@ -277,6 +277,8 @@ class HermesAgentAdapter(CodingAgentAdapter):
             cmd.extend(["--reasoning", "none"])
 
             env = dict(os.environ)
+            env["PYTHONIOENCODING"] = "utf-8"
+            env["PYTHONUTF8"] = "1"
             if self._base_url:
                 env["OPENAI_BASE_URL"] = self._base_url
             if self._api_key:
@@ -291,6 +293,8 @@ class HermesAgentAdapter(CodingAgentAdapter):
                     env=env,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     shell=False,
                     check=False,
                 )

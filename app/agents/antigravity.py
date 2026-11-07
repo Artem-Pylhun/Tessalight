@@ -438,6 +438,8 @@ class AntigravityAgentAdapter(CodingAgentAdapter):
                 env["TESSELLA_VAULT_ROOT"] = str(self._vault_root)
                 env["VAULT_ROOT"] = str(self._vault_root)
 
+            env["PYTHONIOENCODING"] = "utf-8"
+            env["PYTHONUTF8"] = "1"
             cwd = request.working_directory if request.working_directory else None
 
             try:
@@ -448,6 +450,8 @@ class AntigravityAgentAdapter(CodingAgentAdapter):
                     env=env,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     shell=False,
                     check=False,
                     timeout=self._timeout,
