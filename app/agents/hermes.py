@@ -271,9 +271,10 @@ class HermesAgentAdapter(CodingAgentAdapter):
             if safe_session_id:
                 cmd.extend(["--resume", safe_session_id])
             if self._base_url:
-                cmd.extend(["--base-url", self._base_url])
+                cmd.extend(["--provider", "custom", "--base-url", self._base_url])
             if self._api_key:
                 cmd.extend(["--api-key", self._api_key])
+            cmd.extend(["--reasoning", "none"])
 
             env = dict(os.environ)
             if self._base_url:
