@@ -81,7 +81,7 @@ class ApprovalService:
                     st_title = str(item.get("title", "")).strip()
                     st_desc = str(item.get("description", "")).strip()
                 elif isinstance(item, str):
-                    st_title = item.strip()
+                    st_title = (item or "").strip()
                     st_desc = ""
                 else:
                     raise ValidationError(f"Invalid step format at index {idx}.")

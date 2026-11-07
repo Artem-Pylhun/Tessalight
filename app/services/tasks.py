@@ -35,7 +35,7 @@ class TaskService:
         return self._repo.create(
             project_id=project_id,
             title=clean_title,
-            description=description.strip(),
+            description=(description or "").strip(),
             work_item_id=work_item_id,
             source_approval_id=source_approval_id,
         )

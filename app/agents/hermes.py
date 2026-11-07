@@ -45,8 +45,8 @@ def parse_hermes_output(
     fallback_session_id: str | None = None,
 ) -> AgentRunResult:
     """Parse structured output, token counts, sessions, proposals, and questions from Hermes output."""
-    clean_stdout = stdout_text.strip()
-    clean_stderr = stderr_text.strip()
+    clean_stdout = (stdout_text or "").strip()
+    clean_stderr = (stderr_text or "").strip()
 
     # Try JSON parsing first (whole payload or line-delimited)
     try:
@@ -303,13 +303,13 @@ class HermesAgentAdapter(CodingAgentAdapter):
                 )
 
             if result.returncode != 0:
-                err_text = result.stderr.strip() or result.stdout.strip() or f"Hermes exited with code {result.returncode}"
+                err_text = (result.stderr or "").strip() or (result.stdout or "").strip() or f"Hermes exited with code {result.returncode}"
                 safe_err, _ = redact_secrets(err_text)
                 raise RuntimeError(f"Hermes execution failed: {safe_err}")
 
             return parse_hermes_output(
-                result.stdout,
-                result.stderr,
+                result.stdout or "",
+                result.stderr or "",
                 fallback_model=safe_model or "hermes",
                 fallback_session_id=safe_session_id or None,
             )

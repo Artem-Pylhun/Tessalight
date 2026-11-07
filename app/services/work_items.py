@@ -110,7 +110,7 @@ class WorkItemService:
         except ValueError as exc:
             raise ValidationError(f"Invalid actor: {actor!r}") from exc
 
-        safe_desc, _ = redact_secrets(description.strip())
+        safe_desc, _ = redact_secrets((description or "").strip())
         slug = slugify(clean_title)
         with immediate_transaction(self._conn):
             item = self._repo.create(
