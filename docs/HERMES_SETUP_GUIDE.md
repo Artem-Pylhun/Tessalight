@@ -26,7 +26,7 @@ In Tessella, Hermes runs under the [`HermesAgentAdapter`](../app/agents/hermes.p
 ┌─────────────────────────────────────────────────────────────┐
 │                         Hermes CLI                          │
 │                                                             │
-│   hermes chat -q "..." -m "..." --resume "..." --oneshot --yolo │
+│   hermes chat -q "..." -m "..." --provider custom --base-url "..." --reasoning none --resume "..." --oneshot --yolo │
 │              --mcp-config <ephemeral_mcp.json>              │
 │                                                             │
 │   ├── Calls obsidian MCP  ──► Reads context from vault      │
@@ -92,13 +92,8 @@ For reliable multi-turn coding and Model Context Protocol (MCP) tool execution, 
    curl http://localhost:11434/api/tags
    ```
 
-#### Option B: llama.cpp server
-```bash
-llama-server -m models/qwen2.5-coder-14b-instruct-q4_k_m.gguf --port 11434 --host 127.0.0.1
-```
-
-#### Option C: LM Studio / vLLM
-Start local server on port `11434` (or any custom port) with OpenAI API compatibility enabled.
+#### Option B: LM Studio / vLLM / Local OpenAI-Compatible Server
+Start your local inference server on port `11434` (or custom port) with OpenAI API compatibility enabled.
 
 ---
 
@@ -133,6 +128,13 @@ hermes --version
 ```
 
 If the binary is placed in a custom directory (e.g. `%USERPROFILE%\.local\bin\hermes.exe`), note the full path for the configuration step below.
+
+#### Verify Hermes with Ollama (Smoke Test)
+Run this quick single-query smoke test in PowerShell to confirm Hermes communicates directly with your local model through Ollama without attempting to launch `llama-server`:
+```powershell
+hermes chat -q "hello" --oneshot -m "qwen2.5-coder:14b" --provider custom --base-url "http://localhost:11434/v1" --api-key "ollama" --reasoning none
+```
+If Hermes replies successfully, your local Hermes + Ollama pipeline is ready!
 
 ---
 
@@ -299,3 +301,10 @@ uv run tessella app
 ### Q4: How do I switch back to Antigravity CLI?
 - In Web UI: Click the adapter pill on the project card to switch between `antigravity`, `hermes`, and `noop`.
 - In `.env`: Set `TESSELLA_DEFAULT_AGENT=antigravity`.
+
+### Q5: `llama-server: command not found` / Hermes attempts to launch local llama.cpp
+- **Cause**: When using local inference endpoints (like Ollama) with `--base-url`, Hermes defaults to `provider: auto`. If `--provider custom` is not explicitly passed, Hermes assumes it must spawn a local GGUF via `llama-server`.
+- **Solution**: Always include `--provider custom` alongside `--base-url http://localhost:11434/v1`. Tessella's `HermesAgentAdapter` automatically includes this flag. For manual CLI runs, test with:
+  ```powershell
+  hermes chat -q "hello" --oneshot -m "qwen2.5-coder:14b" --provider custom --base-url "http://localhost:11434/v1" --api-key "ollama" --reasoning none
+  ```
