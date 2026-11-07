@@ -152,14 +152,16 @@
 
       {# Plan & Implementation Workflow Section #}
       {% set plan_info = wi_plans.get(wi.id) if wi_plans is defined else None %}
-      {% if plan_info and plan_info.get('approved_plan') and wi.status in ('BACKLOG', 'PLANNING', 'READY') %}
+      {% set wi_task_list = wi_tasks.get(wi.id) if wi_tasks is defined else [] %}
+      {% set open_tasks = wi_task_list | rejectattr('status', 'equalto', 'DONE') | list %}
+      {% if plan_info and plan_info.get('approved_plan') and (wi.status in ('BACKLOG', 'PLANNING', 'READY') or (wi.status == 'IN_PROGRESS' and open_tasks)) %}
       <div class="plan-status-strip plan-strip-ready" style="display: flex; align-items: center; justify-content: space-between; background: rgba(40, 167, 69, 0.1); border: 1px solid #28a745; padding: 0.5rem 0.75rem; border-radius: 6px; margin: 0.5rem 0;">
         <div>
           <span style="color: #28a745; font-weight: 600;">&#10004; Plan Approved:</span>
           <span>{{ plan_info.approved_plan.payload.title or 'Implementation Plan' }}</span>
         </div>
         <form method="post" action="/work-items/{{ wi.id }}/implement-plan" hx-post="/work-items/{{ wi.id }}/implement-plan" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals">
-          <button type="submit" class="btn-small btn-primary" title="Create worktree, set IN_PROGRESS, and execute approved plan with coding agent">&#9889; 1-Click Implement Plan</button>
+          <button type="submit" class="btn-small btn-primary" title="Create worktree, set IN_PROGRESS, and execute approved plan with coding agent">&#9889; {% if wi.status == 'IN_PROGRESS' %}Re-run 1-Click Implement Plan{% else %}1-Click Implement Plan{% endif %}</button>
         </form>
       </div>
       {% elif plan_info and plan_info.get('pending_plan') and wi.status in ('BACKLOG', 'PLANNING') %}
