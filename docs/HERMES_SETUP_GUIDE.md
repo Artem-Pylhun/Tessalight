@@ -26,7 +26,7 @@ In Tessella, Hermes runs under the [`HermesAgentAdapter`](../app/agents/hermes.p
 ┌─────────────────────────────────────────────────────────────┐
 │                         Hermes CLI                          │
 │                                                             │
-│   hermes run --prompt "..." --model "..." --session "..."   │
+│   hermes chat -q "..." -m "..." --resume "..." --oneshot --yolo │
 │              --mcp-config <ephemeral_mcp.json>              │
 │                                                             │
 │   ├── Calls obsidian MCP  ──► Reads context from vault      │
