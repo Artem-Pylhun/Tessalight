@@ -14,7 +14,7 @@ import time
 from typing import Any
 
 from app.config import Settings, normalize_working_directory
-from app.models import ActorType, WorkItem, WorkItemKind, WorkItemStatus
+from app.models import ActorType, TaskStatus, WorkItem, WorkItemKind, WorkItemStatus
 from app.services import ConflictError, SecurityViolationError, ValidationError
 from app.services.git_info import (
     get_commits_ahead,

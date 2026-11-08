@@ -411,6 +411,19 @@ async def merge_work_item(
     commit_msg = str(payload.get("commit_message", "")).strip() or None
 
     wt_svc = WorktreeService(conn, settings)
+    item = WorkItemService(conn).get_work_item(work_item_id)
+    if item.status == WorkItemStatus.DONE:
+        if is_htmx(request):
+            ctx = build_dashboard_context(conn, settings)
+            return templates.TemplateResponse(
+                request=request,
+                name="partials/work_items.html",
+                context=ctx,
+            )
+        if wants_json(request):
+            return JSONResponse({"status": "DONE", "work_item_id": work_item_id, "already_merged": True})
+        return RedirectResponse(url="/", status_code=303)
+
     result = wt_svc.merge_and_cleanup_worktree(
         work_item_id,
         actor=actor,
