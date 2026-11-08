@@ -387,6 +387,8 @@ class WorktreeService:
         if item.worktree_path:
             wt_path = Path(item.worktree_path).resolve()
             if wt_path.exists():
+                # Mark untracked new files with intent-to-add so git diff includes newly created files
+                run_git(wt_path, ["add", "-N", "."])
                 wt_diff_res = run_git(wt_path, ["diff", "HEAD"])
                 if wt_diff_res.returncode == 0 and wt_diff_res.stdout.strip():
                     uncommitted_diff = wt_diff_res.stdout

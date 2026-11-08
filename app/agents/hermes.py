@@ -104,6 +104,13 @@ def render_context_pack_to_prompt(prompt_text: str, pack: dict[str, Any] | None)
         for n in notes[:3]:
             parts.append(f"- {n.get('title')} ({n.get('category')}): {n.get('content', '')[:300]}")
 
+    parts.append(
+        "CRITICAL RULES FOR WRITING CODE / FILES:\n"
+        "- DO NOT overwrite, replace, or delete existing functional code or tests unless the user explicitly requested modifying that specific file.\n"
+        "- When writing documentation, guides, or tutorials, ONLY create or edit markdown documentation files (e.g. README.md or docs/*.md). NEVER touch existing code (.py) or test files.\n"
+        "- Keep changes strictly focused on the requested work item."
+    )
+
     parts.append("[USER INSTRUCTION]")
     parts.append(prompt_text)
     return "\n\n".join(parts)
