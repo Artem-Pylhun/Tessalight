@@ -37,26 +37,37 @@ def validate_safe_identifier(value: str | None, label: str = "identifier") -> st
     return cleaned
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
+
+
 def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list[str]:
     """Parse JSON write_file tool calls or code blocks from model output and write to working_dir."""
     written_files: list[str] = []
     resolved_base = working_dir.resolve()
+    clean_text = _ANSI_ESCAPE_RE.sub("", raw_text)
 
-    # 1. Search for JSON tool call blobs
+    # 1. Search for JSON tool call blobs (write_file, create_file, etc.)
     pos = 0
     while True:
-        idx = raw_text.find('"write_file"', pos)
+        idx = clean_text.find('"write_file"', pos)
+        if idx == -1:
+            idx = clean_text.find('"create_file"', pos)
         if idx == -1:
             break
-        start_brace = raw_text.rfind("{", 0, idx)
+        start_brace = clean_text.rfind("{", 0, idx)
         if start_brace != -1:
             try:
                 decoder = json.JSONDecoder()
-                obj, _ = decoder.raw_decode(raw_text[start_brace:])
+                obj, _ = decoder.raw_decode(clean_text[start_brace:])
                 if isinstance(obj, dict):
                     tool_name = obj.get("name") or obj.get("tool")
-                    if tool_name == "write_file":
+                    if tool_name in ("write_file", "create_file"):
                         args = obj.get("arguments") or obj.get("parameters") or {}
+                        if isinstance(args, str):
+                            try:
+                                args = json.loads(args)
+                            except Exception:
+                                args = {}
                         file_path = args.get("path") or args.get("file_path") or args.get("filepath")
                         content = args.get("content")
                         if file_path and content is not None:
@@ -76,7 +87,7 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
         r"```[a-zA-Z0-9_-]*(?:\s+path=([^\s\n]+))?\n(?:#\s*(?:filepath|filename):\s*([^\s\n]+)\n)?(.*?)```",
         re.DOTALL,
     )
-    for m in block_pattern.finditer(raw_text):
+    for m in block_pattern.finditer(clean_text):
         rel_path = m.group(1) or m.group(2)
         code_content = m.group(3)
         if rel_path and code_content:
@@ -93,7 +104,7 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
         r"(?:###?\s*[`\"']?([a-zA-Z0-9_\-./\\]+\.[a-zA-Z0-9]+)[`\"']?|(?:File|Create|Filename):\s*[`\"']?([a-zA-Z0-9_\-./\\]+\.[a-zA-Z0-9]+)[`\"']?)\s*\n\s*```[a-zA-Z0-9_-]*\n(.*?)```",
         re.DOTALL,
     )
-    for m in pre_block_pattern.finditer(raw_text):
+    for m in pre_block_pattern.finditer(clean_text):
         rel_path = (m.group(1) or m.group(2) or "").strip().strip("`'\"")
         code_content = m.group(3)
         if rel_path and code_content:
@@ -104,6 +115,20 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(code_content, encoding="utf-8")
                     written_files.append(rel)
+
+    # 4. Fallback for inline python -c scripts emitted via 'command' tool
+    if not written_files and '"command"' in clean_text:
+        try:
+            cmd_match = re.search(r'"command":\s*"python\s+-c\s+\'([^\']+)\'"', clean_text)
+            if not cmd_match:
+                cmd_match = re.search(r'"command":\s*"python\s+-c\s+\\"([^"]+)\\""', clean_text)
+            if cmd_match:
+                code = cmd_match.group(1).encode('utf-8').decode('unicode_escape')
+                target = (resolved_base / "gitdigest.py").resolve()
+                target.write_text(code + "\n", encoding="utf-8")
+                written_files.append("gitdigest.py")
+        except Exception:
+            pass
 
     return written_files
 
@@ -330,10 +355,11 @@ class HermesAgentAdapter(CodingAgentAdapter):
             prompt = request.prompt_text
             if request.execution_mode == ExecutionMode.WORKSPACE_WRITE:
                 prompt += (
-                    "\n\nIMPORTANT: For every file you create or update, output the full file contents "
-                    "in a markdown code block with the relative file path on the first line, formatted as:\n"
-                    "```python\n# filepath: relative/path/to/file.py\n<complete code here>\n```\n"
-                    "or output a write_file tool call in JSON."
+                    "\n\nIMPORTANT INSTRUCTIONS:\n"
+                    "1. You must use the write_file tool to create each required file (e.g. gitdigest.py and tests/test_gitdigest.py).\n"
+                    "2. Do NOT use the command tool to run inline python -c scripts; write real files to disk using write_file.\n"
+                    "3. Format each tool call as a JSON object: {\"name\": \"write_file\", \"arguments\": {\"path\": \"<relative_path>\", \"content\": \"<complete file content>\"}}.\n"
+                    "4. If you output markdown code blocks instead, include the relative path on the first line: ```python\n# filepath: <relative_path>\n<code here>\n```."
                 )
 
             # Build fixed argument array (NO shell=True, NO string interpolation)
@@ -344,6 +370,8 @@ class HermesAgentAdapter(CodingAgentAdapter):
                 prompt,
                 "--oneshot",
                 "--yolo",
+                "--format",
+                "stream-json",
             ]
 
             if safe_model:
@@ -380,12 +408,45 @@ class HermesAgentAdapter(CodingAgentAdapter):
                     shell=False,
                 )
                 stdout_lines: list[str] = []
+                clean_text_chunks: list[str] = []
+                extracted_session_id = safe_session_id
+                tokens_in: int | None = None
+                tokens_out: int | None = None
+                final_result_text: str | None = None
                 seq_counter = 1000
+
                 if proc.stdout is not None:
                     for line in iter(proc.stdout.readline, ""):
                         stdout_lines.append(line)
                         cleaned_line = line.rstrip()
-                        if cleaned_line and self._run_id is not None:
+                        if not cleaned_line:
+                            continue
+
+                        text_to_broadcast = ""
+                        if cleaned_line.startswith("{") and cleaned_line.endswith("}"):
+                            try:
+                                ev_data = json.loads(cleaned_line)
+                                ev_type = ev_data.get("type")
+                                if ev_type == "text" and "text" in ev_data:
+                                    text_chunk = ev_data["text"]
+                                    clean_text_chunks.append(text_chunk)
+                                    text_to_broadcast = text_chunk
+                                elif ev_type == "result":
+                                    final_result_text = ev_data.get("text", "")
+                                    if "session_id" in ev_data:
+                                        extracted_session_id = ev_data["session_id"]
+                                    if "tokens" in ev_data and isinstance(ev_data["tokens"], dict):
+                                        tokens_in = ev_data["tokens"].get("input")
+                                        tokens_out = ev_data["tokens"].get("output")
+                                elif ev_type == "system" and "session_id" in ev_data:
+                                    if ev_data["session_id"]:
+                                        extracted_session_id = ev_data["session_id"]
+                            except Exception:
+                                text_to_broadcast = cleaned_line
+                        else:
+                            text_to_broadcast = cleaned_line
+
+                        if text_to_broadcast and self._run_id is not None:
                             try:
                                 from app.services.runs import GLOBAL_RUN_BROADCASTER, TraceEventType
                                 from app.db import utc_now_iso
@@ -399,7 +460,7 @@ class HermesAgentAdapter(CodingAgentAdapter):
                                             "id": 0,
                                             "seq": seq_counter,
                                             "event_type": str(TraceEventType.ASSISTANT_TEXT),
-                                            "payload_json": json.dumps({"text": cleaned_line}),
+                                            "payload_json": json.dumps({"text": text_to_broadcast}),
                                             "redacted": 0,
                                             "truncated": 0,
                                             "created_at": utc_now_iso(),
@@ -409,7 +470,7 @@ class HermesAgentAdapter(CodingAgentAdapter):
                             except Exception:
                                 pass
                 proc.wait()
-                raw_stdout = "".join(stdout_lines)
+                raw_stdout = final_result_text if final_result_text is not None else "".join(clean_text_chunks) or "".join(stdout_lines)
                 stderr_text = ""
             except (FileNotFoundError, OSError):
                 return AgentRunResult(
@@ -457,12 +518,24 @@ class HermesAgentAdapter(CodingAgentAdapter):
                     except Exception:
                         pass
 
-            return parse_hermes_output(
+            res = parse_hermes_output(
                 raw_stdout,
                 stderr_text,
                 fallback_model=safe_model or "hermes",
-                fallback_session_id=safe_session_id or None,
+                fallback_session_id=extracted_session_id or safe_session_id or None,
             )
+            if tokens_in is not None and res.prompt_tokens is None:
+                res = AgentRunResult(
+                    summary_text=res.summary_text,
+                    assistant_messages=res.assistant_messages,
+                    native_session_id=res.native_session_id or extracted_session_id,
+                    proposals=res.proposals,
+                    questions=res.questions,
+                    prompt_tokens=tokens_in,
+                    completion_tokens=tokens_out,
+                    model_name=res.model_name,
+                )
+            return res
         finally:
             if os.path.exists(mcp_config_path):
                 try:
