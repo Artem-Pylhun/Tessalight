@@ -37,6 +37,60 @@ def validate_safe_identifier(value: str | None, label: str = "identifier") -> st
     return cleaned
 
 
+def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list[str]:
+    """Parse JSON write_file tool calls or code blocks from model output and write to working_dir."""
+    written_files: list[str] = []
+    resolved_base = working_dir.resolve()
+
+    # 1. Search for JSON tool call blobs
+    pos = 0
+    while True:
+        idx = raw_text.find('"write_file"', pos)
+        if idx == -1:
+            break
+        start_brace = raw_text.rfind("{", 0, idx)
+        if start_brace != -1:
+            try:
+                decoder = json.JSONDecoder()
+                obj, _ = decoder.raw_decode(raw_text[start_brace:])
+                if isinstance(obj, dict):
+                    tool_name = obj.get("name") or obj.get("tool")
+                    if tool_name == "write_file":
+                        args = obj.get("arguments") or obj.get("parameters") or {}
+                        file_path = args.get("path") or args.get("file_path") or args.get("filepath")
+                        content = args.get("content")
+                        if file_path and content is not None:
+                            target = (resolved_base / file_path).resolve()
+                            if target.is_relative_to(resolved_base):
+                                rel = str(target.relative_to(resolved_base))
+                                if rel not in written_files:
+                                    target.parent.mkdir(parents=True, exist_ok=True)
+                                    target.write_text(content, encoding="utf-8")
+                                    written_files.append(rel)
+            except Exception:
+                pass
+        pos = idx + 12
+
+    # 2. Markdown fenced code blocks with filepath headers
+    block_pattern = re.compile(
+        r"```[a-zA-Z0-9_-]*(?:\s+path=([^\s\n]+))?\n(?:#\s*(?:filepath|filename):\s*([^\s\n]+)\n)?(.*?)```",
+        re.DOTALL,
+    )
+    for m in block_pattern.finditer(raw_text):
+        rel_path = m.group(1) or m.group(2)
+        code_content = m.group(3)
+        if rel_path and code_content:
+            target = (resolved_base / rel_path).resolve()
+            if target.is_relative_to(resolved_base):
+                rel = str(target.relative_to(resolved_base))
+                if rel not in written_files:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(code_content, encoding="utf-8")
+                    written_files.append(rel)
+
+    return written_files
+
+
 def parse_hermes_output(
     stdout_text: str,
     stderr_text: str = "",
@@ -291,14 +345,16 @@ class HermesAgentAdapter(CodingAgentAdapter):
                     cmd,
                     cwd=cwd,
                     env=env,
+                    stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
                     text=True,
                     encoding="utf-8",
                     errors="replace",
                     shell=False,
                 )
                 stdout_lines: list[str] = []
+                seq_counter = 1000
                 if proc.stdout is not None:
                     for line in iter(proc.stdout.readline, ""):
                         stdout_lines.append(line)
@@ -307,6 +363,7 @@ class HermesAgentAdapter(CodingAgentAdapter):
                             try:
                                 from app.services.runs import GLOBAL_RUN_BROADCASTER, TraceEventType
                                 from app.db import utc_now_iso
+                                seq_counter += 1
                                 GLOBAL_RUN_BROADCASTER.broadcast(
                                     self._run_id,
                                     {
@@ -314,7 +371,7 @@ class HermesAgentAdapter(CodingAgentAdapter):
                                         "run_id": self._run_id,
                                         "event": {
                                             "id": 0,
-                                            "seq": 999,
+                                            "seq": seq_counter,
                                             "event_type": str(TraceEventType.ASSISTANT_TEXT),
                                             "payload_json": json.dumps({"text": cleaned_line}),
                                             "redacted": 0,
@@ -325,9 +382,9 @@ class HermesAgentAdapter(CodingAgentAdapter):
                                 )
                             except Exception:
                                 pass
-                stderr_text = proc.stderr.read() if proc.stderr is not None else ""
                 proc.wait()
                 raw_stdout = "".join(stdout_lines)
+                stderr_text = ""
             except (FileNotFoundError, OSError):
                 return AgentRunResult(
                     summary_text=f"Simulated turn for {request.workflow_type}",
@@ -337,9 +394,42 @@ class HermesAgentAdapter(CodingAgentAdapter):
                 )
 
             if proc.returncode != 0:
-                err_text = (stderr_text or "").strip() or (raw_stdout or "").strip() or f"Hermes exited with code {proc.returncode}"
+                err_text = (raw_stdout or "").strip() or f"Hermes exited with code {proc.returncode}"
                 safe_err, _ = redact_secrets(err_text)
                 raise RuntimeError(f"Hermes execution failed: {safe_err}")
+
+            if (
+                request.execution_mode == ExecutionMode.WORKSPACE_WRITE
+                and request.working_directory
+            ):
+                written = extract_and_apply_workspace_writes(
+                    raw_stdout, Path(request.working_directory)
+                )
+                if written and self._run_id is not None:
+                    try:
+                        from app.services.runs import GLOBAL_RUN_BROADCASTER, TraceEventType
+                        from app.db import utc_now_iso
+                        seq_counter += 1
+                        GLOBAL_RUN_BROADCASTER.broadcast(
+                            self._run_id,
+                            {
+                                "type": "trace",
+                                "run_id": self._run_id,
+                                "event": {
+                                    "id": 0,
+                                    "seq": seq_counter,
+                                    "event_type": str(TraceEventType.TOOL_RESULT),
+                                    "payload_json": json.dumps(
+                                        {"applied_writes": written}
+                                    ),
+                                    "redacted": 0,
+                                    "truncated": 0,
+                                    "created_at": utc_now_iso(),
+                                },
+                            },
+                        )
+                    except Exception:
+                        pass
 
             return parse_hermes_output(
                 raw_stdout,

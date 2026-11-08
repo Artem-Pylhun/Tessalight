@@ -314,8 +314,12 @@ def generate_run_events(
             ev_type = event.get("type", "message")
             if ev_type == "trace":
                 seq = event.get("event", {}).get("seq", 0)
-                if seq > last_seq:
-                    last_seq = seq
+                if seq == 0 or seq > last_seq:
+                    if seq > 0:
+                        last_seq = max(last_seq, seq)
+                    else:
+                        last_seq += 1
+                        event.setdefault("event", {})["seq"] = last_seq
                     yield f"event: trace\ndata: {json.dumps(event)}\n\n"
             elif ev_type == "status":
                 st = event.get("status")
