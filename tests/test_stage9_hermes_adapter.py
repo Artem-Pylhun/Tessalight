@@ -270,3 +270,43 @@ def test_parse_hermes_tool_call_propose_plan() -> None:
     assert len(result.assistant_messages) == 1
     assert "Proposed Plan" in result.assistant_messages[0]
     assert "Identify the necessary components" in result.assistant_messages[0]
+
+
+def test_parse_hermes_tool_call_propose_plan_with_step_id_and_actions() -> None:
+    raw_output = r"""{
+  "name": "propose_plan",
+  "arguments": {
+    "work_item_id": 6,
+    "description": "Write document about how to start the application.",
+    "steps": [
+      {
+        "step_id": 1,
+        "description": "Identify the prerequisites for running the application.",
+        "actions": [
+          "Review the README file for any prerequisites.",
+          "Identify any external dependencies or software required."
+        ]
+      },
+      {
+        "step_id": 4,
+        "description": "Document the steps to clone the repository.",
+        "actions": [
+          "Add a section titled 'Cloning the Repository'.",
+          "Provide the command to clone the repository: 'git clone F:\\Code\\GitDigest'."
+        ]
+      }
+    ]
+  }
+}"""
+    result = parse_hermes_output(raw_output)
+    assert len(result.proposals) == 1
+    prop = result.proposals[0]
+    assert prop.proposal_type == ProposalType.PROPOSE_PLAN
+    assert prop.payload["title"] == "Write document about how to start the application."
+    assert len(prop.payload["steps"]) == 2
+    assert prop.payload["steps"][0]["title"] == "Identify the prerequisites for running the application."
+    assert "Review the README" in prop.payload["steps"][0]["description"]
+    assert prop.payload["steps"][1]["title"] == "Document the steps to clone the repository."
+    assert "git clone" in prop.payload["steps"][1]["description"]
+    assert len(result.assistant_messages) == 1
+    assert "Proposed Plan" in result.assistant_messages[0]

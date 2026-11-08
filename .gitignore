@@ -38,3 +38,5 @@ worktrees/
 Thumbs.db
 Desktop.ini
 cleanup.py
+scratch/
+scratch_debug.py

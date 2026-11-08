@@ -40,6 +40,27 @@ def validate_safe_identifier(value: str | None, label: str = "identifier") -> st
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 
 
+def _safe_json_loads(text: str) -> Any:
+    """Robustly parse JSON by attempting direct decode first, then fallback sanitizations."""
+    if not text:
+        return None
+    try:
+        return json.loads(text, strict=False)
+    except Exception:
+        pass
+    sanitized = re.sub(r"\\'", "'", text)
+    try:
+        return json.loads(sanitized, strict=False)
+    except Exception:
+        pass
+    sanitized = re.sub(r'(?<!\\)\\(?![\\"/bfnrtu]|u[0-9a-fA-F]{4})', r'\\\\', sanitized)
+    try:
+        return json.loads(sanitized, strict=False)
+    except Exception:
+        pass
+    return None
+
+
 def render_context_pack_to_prompt(prompt_text: str, pack: dict[str, Any] | None) -> str:
     """Format structured context pack into an informative prompt header for LLM coding agents."""
     if not pack:
@@ -247,186 +268,218 @@ def parse_hermes_output(
     clean_stderr = (stderr_text or "").strip()
 
     clean_no_ansi = _ANSI_ESCAPE_RE.sub("", clean_stdout).strip()
-    clean_no_ansi = re.sub(r"\\'", "'", clean_no_ansi)
-    clean_no_ansi = re.sub(r'\\(?![\\"/bfnrtu]|u[0-9a-fA-F]{4})', r'\\\\', clean_no_ansi)
 
-    # 1. Try JSON parsing first (whole payload)
-    try:
-        data = json.loads(clean_no_ansi, strict=False)
-        if isinstance(data, dict):
-            summary = str(data.get("summary") or data.get("text") or data.get("response") or "Completed")
-            messages = data.get("assistant_messages") or data.get("messages") or []
-            if isinstance(messages, str):
-                messages = [messages]
-            elif not isinstance(messages, list):
-                messages = []
-            if not messages and summary:
-                messages = [summary]
+    parsed_root = _safe_json_loads(clean_no_ansi)
+    # 1. Try JSON parsing first (whole payload of adapter response envelope)
+    if isinstance(parsed_root, dict):
+        # Only treat as adapter response envelope if it's NOT a tool call dict
+        if not (parsed_root.get("name") or parsed_root.get("tool")):
+            if (
+                "summary" in parsed_root
+                or "assistant_messages" in parsed_root
+                or "messages" in parsed_root
+                or "proposals" in parsed_root
+                or "native_session_id" in parsed_root
+            ):
+                summary = str(
+                    parsed_root.get("summary")
+                    or parsed_root.get("text")
+                    or parsed_root.get("response")
+                    or "Completed"
+                )
+                messages = parsed_root.get("assistant_messages") or parsed_root.get("messages") or []
+                if isinstance(messages, str):
+                    messages = [messages]
+                elif not isinstance(messages, list):
+                    messages = []
+                if not messages and summary:
+                    messages = [summary]
 
-            session_id = data.get("native_session_id") or data.get("session_id") or fallback_session_id
-            questions = [str(q) for q in (data.get("questions") or [])]
-            raw_proposals = data.get("proposals") or []
-            proposals: list[AgentProposal] = []
-            for p in raw_proposals:
-                if isinstance(p, dict) and "proposal_type" in p and "payload" in p:
-                    try:
-                        ptype = ProposalType(str(p["proposal_type"]))
-                        proposals.append(AgentProposal(proposal_type=ptype, payload=dict(p["payload"])))
-                    except ValueError:
-                        continue
+                session_id = (
+                    parsed_root.get("native_session_id")
+                    or parsed_root.get("session_id")
+                    or fallback_session_id
+                )
+                questions = [str(q) for q in (parsed_root.get("questions") or [])]
+                raw_proposals = parsed_root.get("proposals") or []
+                proposals: list[AgentProposal] = []
+                for p in raw_proposals:
+                    if isinstance(p, dict) and "proposal_type" in p and "payload" in p:
+                        try:
+                            ptype = ProposalType(str(p["proposal_type"]))
+                            proposals.append(AgentProposal(proposal_type=ptype, payload=dict(p["payload"])))
+                        except ValueError:
+                            continue
 
-            prompt_tokens = data.get("prompt_tokens")
-            completion_tokens = data.get("completion_tokens")
-            if prompt_tokens is not None:
-                prompt_tokens = int(prompt_tokens)
-            if completion_tokens is not None:
-                completion_tokens = int(completion_tokens)
+                prompt_tokens = parsed_root.get("prompt_tokens")
+                completion_tokens = parsed_root.get("completion_tokens")
+                if prompt_tokens is not None:
+                    prompt_tokens = int(prompt_tokens)
+                if completion_tokens is not None:
+                    completion_tokens = int(completion_tokens)
 
-            model_name = str(data.get("model_name") or data.get("model") or fallback_model)
-            return AgentRunResult(
-                summary_text=summary,
-                assistant_messages=[str(m) for m in messages],
-                native_session_id=str(session_id) if session_id else None,
-                proposals=proposals,
-                questions=questions,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                model_name=model_name,
-            )
-    except (json.JSONDecodeError, TypeError):
-        pass
+                model_name = str(parsed_root.get("model_name") or parsed_root.get("model") or fallback_model)
+                return AgentRunResult(
+                    summary_text=summary,
+                    assistant_messages=[str(m) for m in messages],
+                    native_session_id=str(session_id) if session_id else None,
+                    proposals=proposals,
+                    questions=questions,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    model_name=model_name,
+                )
 
     # 2. Check for structured markdown fenced JSON or tool call candidates
     fenced_blocks = re.findall(r"```(?:json)?\s*([\{\[].*?[\}\]])\s*```", clean_no_ansi, re.DOTALL)
-    candidates = list(fenced_blocks)
-    if not candidates:
-        arr_start = clean_no_ansi.find("[")
-        arr_end = clean_no_ansi.rfind("]")
-        if arr_start != -1 and arr_end > arr_start:
-            candidates.append(clean_no_ansi[arr_start : arr_end + 1])
-        else:
-            obj_start = clean_no_ansi.find("{")
+    candidates: list[Any] = []
+    if parsed_root is not None:
+        candidates = parsed_root if isinstance(parsed_root, list) else [parsed_root]
+    elif fenced_blocks:
+        for b in fenced_blocks:
+            cand_data = _safe_json_loads(b)
+            if cand_data is not None:
+                if isinstance(cand_data, list):
+                    candidates.extend(cand_data)
+                else:
+                    candidates.append(cand_data)
+    else:
+        obj_idx = clean_no_ansi.find("{")
+        arr_idx = clean_no_ansi.find("[")
+        if obj_idx != -1 and (arr_idx == -1 or obj_idx < arr_idx):
             obj_end = clean_no_ansi.rfind("}")
-            if obj_start != -1 and obj_end > obj_start:
-                candidates.append(clean_no_ansi[obj_start : obj_end + 1])
+            if obj_end > obj_idx:
+                cand = _safe_json_loads(clean_no_ansi[obj_idx : obj_end + 1])
+                if cand is not None:
+                    candidates.append(cand)
+        elif arr_idx != -1:
+            arr_end = clean_no_ansi.rfind("]")
+            if arr_end > arr_idx:
+                cand_arr = _safe_json_loads(clean_no_ansi[arr_idx : arr_end + 1])
+                if cand_arr is not None:
+                    if isinstance(cand_arr, list):
+                        candidates.extend(cand_arr)
+                    else:
+                        candidates.append(cand_arr)
 
     formatted_messages: list[str] = []
     proposals: list[AgentProposal] = []
     questions: list[str] = []
-    for cand in candidates:
-        try:
-            parsed_json = json.loads(cand, strict=False)
-            items = parsed_json if isinstance(parsed_json, list) else [parsed_json]
-            for item in items:
-                if isinstance(item, dict):
-                    t_name = item.get("name") or item.get("tool")
-                    args = item.get("arguments") or item.get("parameters") or {}
-                    if isinstance(args, str):
-                        try:
-                            args = json.loads(args, strict=False)
-                        except Exception:
-                            args = {}
+    for item in candidates:
+        if isinstance(item, dict):
+            t_name = item.get("name") or item.get("tool")
+            args = item.get("arguments") or item.get("parameters") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args, strict=False)
+                except Exception:
+                    args = {}
 
-                    if t_name in ("write_file", "create_file"):
-                        p = args.get("path") or args.get("file_path") or args.get("filepath") or ""
-                        c = args.get("content") or ""
-                        if p and c:
-                            formatted_messages.append(f"📄 **{p}**\n\n{c}")
-                        elif c:
-                            formatted_messages.append(c)
-                    elif t_name in ("command", "bash", "execute"):
-                        cmd = args.get("command") or args.get("cmd") or ""
-                        if cmd:
-                            formatted_messages.append(f"💻 **Command**\n\n```bash\n{cmd}\n```")
-                    elif t_name == "propose_plan":
-                        p_title = str(
-                            args.get("title")
-                            or args.get("description")
-                            or args.get("plan_title")
-                            or "Implementation Plan"
+            if t_name in ("write_file", "create_file"):
+                p = args.get("path") or args.get("file_path") or args.get("filepath") or ""
+                c = args.get("content") or ""
+                if p and c:
+                    formatted_messages.append(f"📄 **{p}**\n\n{c}")
+                elif c:
+                    formatted_messages.append(c)
+            elif t_name in ("command", "bash", "execute"):
+                cmd = args.get("command") or args.get("cmd") or ""
+                if cmd:
+                    formatted_messages.append(f"💻 **Command**\n\n```bash\n{cmd}\n```")
+            elif t_name == "propose_plan":
+                p_title = str(
+                    args.get("title")
+                    or args.get("description")
+                    or args.get("plan_title")
+                    or "Implementation Plan"
+                ).strip()
+                raw_steps = args.get("steps") or args.get("tasks") or []
+                clean_steps: list[dict[str, str]] = []
+                for idx, st in enumerate(raw_steps, start=1):
+                    if isinstance(st, dict):
+                        st_t = str(
+                            st.get("title")
+                            or st.get("step")
+                            or st.get("name")
+                            or st.get("description")
+                            or f"Step {idx}"
                         ).strip()
-                        raw_steps = args.get("steps") or args.get("tasks") or []
-                        clean_steps: list[dict[str, str]] = []
-                        for st in raw_steps:
-                            if isinstance(st, dict):
-                                st_t = str(
-                                    st.get("title")
-                                    or st.get("step")
-                                    or st.get("name")
-                                    or ""
-                                ).strip()
-                                st_d = str(
-                                    st.get("description")
-                                    or st.get("details")
-                                    or ""
-                                ).strip()
-                                if st_t:
-                                    clean_steps.append({"title": st_t, "description": st_d})
-                            elif isinstance(st, str) and st.strip():
-                                clean_steps.append({"title": st.strip(), "description": ""})
-                        if clean_steps:
-                            plan_payload = {
-                                "title": p_title,
-                                "description": str(args.get("description") or "").strip(),
-                                "steps": clean_steps,
-                            }
-                            proposals.append(
-                                AgentProposal(
-                                    proposal_type=ProposalType.PROPOSE_PLAN,
-                                    payload=plan_payload,
-                                )
-                            )
-                            step_md = "\n".join(
-                                f"{idx}. **{s['title']}**" + (f": {s['description']}" if s['description'] else "")
-                                for idx, s in enumerate(clean_steps, start=1)
-                            )
-                            formatted_messages.append(f"📋 **Proposed Plan: {p_title}**\n\n{step_md}")
-                    elif t_name in ("create_task", "propose_task"):
-                        t_title = str(args.get("title") or args.get("name") or "New Task").strip()
-                        t_desc = str(args.get("description") or "").strip()
-                        proposals.append(
-                            AgentProposal(
-                                proposal_type=ProposalType.CREATE_TASK,
-                                payload={"title": t_title, "description": t_desc},
-                            )
+                        if st.get("title") or st.get("step") or st.get("name"):
+                            st_d = str(st.get("description") or st.get("details") or "").strip()
+                        else:
+                            st_d = str(st.get("details") or "").strip()
+
+                        raw_actions = st.get("actions") or []
+                        if isinstance(raw_actions, list) and raw_actions:
+                            action_strs = [f"- {str(a).strip()}" for a in raw_actions if str(a).strip()]
+                            if action_strs:
+                                st_d = (st_d + "\n" if st_d else "") + "\n".join(action_strs)
+
+                        if st_t:
+                            clean_steps.append({"title": st_t, "description": st_d})
+                    elif isinstance(st, str) and st.strip():
+                        clean_steps.append({"title": st.strip(), "description": ""})
+                if clean_steps:
+                    plan_payload = {
+                        "title": p_title,
+                        "description": str(args.get("description") or "").strip(),
+                        "steps": clean_steps,
+                    }
+                    proposals.append(
+                        AgentProposal(
+                            proposal_type=ProposalType.PROPOSE_PLAN,
+                            payload=plan_payload,
                         )
-                        formatted_messages.append(
-                            f"📌 **Proposed Task: {t_title}**" + (f"\n\n{t_desc}" if t_desc else "")
-                        )
-                    elif t_name in ("create_work_item", "propose_work_item"):
-                        wi_title = str(args.get("title") or "New Work Item").strip()
-                        wi_desc = str(args.get("description") or "").strip()
-                        wi_kind = str(args.get("kind") or "feature").strip()
-                        proposals.append(
-                            AgentProposal(
-                                proposal_type=ProposalType.CREATE_WORK_ITEM,
-                                payload={"title": wi_title, "description": wi_desc, "kind": wi_kind},
-                            )
-                        )
-                        formatted_messages.append(
-                            f"🎯 **Proposed Work Item: {wi_title}** ({wi_kind})"
-                            + (f"\n\n{wi_desc}" if wi_desc else "")
-                        )
-                    elif t_name in ("write_obsidian_note", "propose_obsidian_note"):
-                        n_title = str(args.get("title") or "Note").strip()
-                        n_content = str(args.get("content") or "").strip()
-                        n_rel = str(args.get("rel_path") or f"{n_title}.md").strip()
-                        proposals.append(
-                            AgentProposal(
-                                proposal_type=ProposalType.WRITE_OBSIDIAN_NOTE,
-                                payload={"title": n_title, "content": n_content, "rel_path": n_rel},
-                            )
-                        )
-                        formatted_messages.append(f"📝 **Proposed Obsidian Note: {n_title}**\n\n{n_content}")
-                    elif t_name in ("ask_user", "question"):
-                        q = str(args.get("question") or args.get("text") or "").strip()
-                        if q:
-                            questions.append(q)
-                            formatted_messages.append(f"❓ **Question:** {q}")
-                    elif "text" in item:
-                        formatted_messages.append(str(item["text"]))
-        except Exception:
-            pass
+                    )
+                    step_md = "\n".join(
+                        f"{idx}. **{s['title']}**" + (f"\n{s['description']}" if s['description'] else "")
+                        for idx, s in enumerate(clean_steps, start=1)
+                    )
+                    formatted_messages.append(f"📋 **Proposed Plan: {p_title}**\n\n{step_md}")
+            elif t_name in ("create_task", "propose_task"):
+                t_title = str(args.get("title") or args.get("name") or "New Task").strip()
+                t_desc = str(args.get("description") or "").strip()
+                proposals.append(
+                    AgentProposal(
+                        proposal_type=ProposalType.CREATE_TASK,
+                        payload={"title": t_title, "description": t_desc},
+                    )
+                )
+                formatted_messages.append(
+                    f"📌 **Proposed Task: {t_title}**" + (f"\n\n{t_desc}" if t_desc else "")
+                )
+            elif t_name in ("create_work_item", "propose_work_item"):
+                wi_title = str(args.get("title") or "New Work Item").strip()
+                wi_desc = str(args.get("description") or "").strip()
+                wi_kind = str(args.get("kind") or "feature").strip()
+                proposals.append(
+                    AgentProposal(
+                        proposal_type=ProposalType.CREATE_WORK_ITEM,
+                        payload={"title": wi_title, "description": wi_desc, "kind": wi_kind},
+                    )
+                )
+                formatted_messages.append(
+                    f"🎯 **Proposed Work Item: {wi_title}** ({wi_kind})"
+                    + (f"\n\n{wi_desc}" if wi_desc else "")
+                )
+            elif t_name in ("write_obsidian_note", "propose_obsidian_note"):
+                n_title = str(args.get("title") or "Note").strip()
+                n_content = str(args.get("content") or "").strip()
+                n_rel = str(args.get("rel_path") or f"{n_title}.md").strip()
+                proposals.append(
+                    AgentProposal(
+                        proposal_type=ProposalType.WRITE_OBSIDIAN_NOTE,
+                        payload={"title": n_title, "content": n_content, "rel_path": n_rel},
+                    )
+                )
+                formatted_messages.append(f"📝 **Proposed Obsidian Note: {n_title}**\n\n{n_content}")
+            elif t_name in ("ask_user", "question"):
+                q = str(args.get("question") or args.get("text") or "").strip()
+                if q:
+                    questions.append(q)
+                    formatted_messages.append(f"❓ **Question:** {q}")
+            elif "text" in item:
+                formatted_messages.append(str(item["text"]))
 
     if formatted_messages or proposals or questions:
         return AgentRunResult(

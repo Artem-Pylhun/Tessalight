@@ -87,13 +87,18 @@ class ApprovalService:
                         item.get("title")
                         or item.get("step")
                         or item.get("name")
-                        or ""
+                        or item.get("description")
+                        or f"Step {idx}"
                     ).strip()
-                    st_desc = str(
-                        item.get("description")
-                        or item.get("details")
-                        or ""
-                    ).strip()
+                    if item.get("title") or item.get("step") or item.get("name"):
+                        st_desc = str(item.get("description") or item.get("details") or "").strip()
+                    else:
+                        st_desc = str(item.get("details") or "").strip()
+                    raw_actions = item.get("actions") or []
+                    if isinstance(raw_actions, list) and raw_actions:
+                        action_strs = [f"- {str(a).strip()}" for a in raw_actions if str(a).strip()]
+                        if action_strs:
+                            st_desc = (st_desc + "\n" if st_desc else "") + "\n".join(action_strs)
                 elif isinstance(item, str):
                     st_title = (item or "").strip()
                     st_desc = ""
