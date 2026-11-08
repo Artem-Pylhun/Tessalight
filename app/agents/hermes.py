@@ -40,6 +40,54 @@ def validate_safe_identifier(value: str | None, label: str = "identifier") -> st
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 
 
+def render_context_pack_to_prompt(prompt_text: str, pack: dict[str, Any] | None) -> str:
+    """Format structured context pack into an informative prompt header for LLM coding agents."""
+    if not pack:
+        return prompt_text
+
+    parts: list[str] = ["[PROJECT CONTEXT]"]
+    framing = pack.get("system_framing") or {}
+    if framing.get("project_name"):
+        parts.append(
+            f"Project: {framing['project_name']} (slug: {framing.get('project_slug', '')}, default branch: {framing.get('default_branch', 'main')})"
+        )
+
+    git_st = pack.get("git_status") or {}
+    if git_st.get("repo_path"):
+        parts.append(
+            f"Repository: {git_st['repo_path']} (branch: {git_st.get('branch', 'main')}, HEAD: {git_st.get('head_sha', '')})"
+        )
+
+    wi = pack.get("work_item")
+    if wi:
+        parts.append(
+            f"Work Item #{wi.get('id')}: {wi.get('title')} [Kind: {wi.get('kind', 'feature')}, Status: {wi.get('status', 'BACKLOG')}]"
+        )
+        if wi.get("description"):
+            parts.append(f"Description: {wi['description']}")
+
+    tasks = pack.get("open_tasks") or []
+    if tasks:
+        task_lines = [f"  - [{t.get('status')}] #{t.get('id')}: {t.get('title')}" for t in tasks[:5]]
+        parts.append("Open Tasks:\n" + "\n".join(task_lines))
+
+    pinned = pack.get("pinned_files") or []
+    if pinned:
+        parts.append("Pinned Files:")
+        for pf in pinned:
+            parts.append(f"--- File: {pf.get('path')} ---\n{pf.get('content', '')}\n--- End File ---")
+
+    notes = pack.get("untrusted_obsidian_notes") or []
+    if notes:
+        parts.append("Relevant Obsidian Notes:")
+        for n in notes[:3]:
+            parts.append(f"- {n.get('title')} ({n.get('category')}): {n.get('content', '')[:300]}")
+
+    parts.append("[USER INSTRUCTION]")
+    parts.append(prompt_text)
+    return "\n\n".join(parts)
+
+
 def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list[str]:
     """Parse JSON write_file tool calls or code blocks from model output and write to working_dir."""
     written_files: list[str] = []
@@ -380,7 +428,10 @@ class HermesAgentAdapter(CodingAgentAdapter):
             mcp_config_path = tmp_mcp.name
 
         try:
-            prompt = request.prompt_text
+            base_prompt = render_context_pack_to_prompt(
+                request.prompt_text, request.context_pack
+            )
+            prompt = base_prompt
             if request.execution_mode == ExecutionMode.WORKSPACE_WRITE:
                 prompt += (
                     "\n\nIMPORTANT INSTRUCTIONS:\n"
