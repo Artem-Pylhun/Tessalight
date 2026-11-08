@@ -45,8 +45,36 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
     written_files: list[str] = []
     resolved_base = working_dir.resolve()
     clean_text = _ANSI_ESCAPE_RE.sub("", raw_text)
+    # Sanitize invalid single-quote escapes in model-generated JSON
+    clean_text = re.sub(r"\\'", "'", clean_text)
 
-    # 1. Search for JSON tool call blobs (write_file, create_file, etc.)
+    # 1. Search for JSON array of tool calls: [ {"name": "write_file", ...}, ... ]
+    arr_start = clean_text.find("[")
+    if arr_start != -1:
+        arr_end = clean_text.rfind("]")
+        if arr_end > arr_start:
+            try:
+                candidate_arr = json.loads(clean_text[arr_start:arr_end + 1], strict=False)
+                if isinstance(candidate_arr, list):
+                    for item in candidate_arr:
+                        if isinstance(item, dict):
+                            t_name = item.get("name") or item.get("tool")
+                            if t_name in ("write_file", "create_file"):
+                                t_args = item.get("arguments") or item.get("parameters") or {}
+                                f_path = t_args.get("path") or t_args.get("file_path") or t_args.get("filepath")
+                                f_content = t_args.get("content")
+                                if f_path and f_content is not None:
+                                    target = (resolved_base / f_path).resolve()
+                                    if target.is_relative_to(resolved_base):
+                                        rel = str(target.relative_to(resolved_base))
+                                        if rel not in written_files:
+                                            target.parent.mkdir(parents=True, exist_ok=True)
+                                            target.write_text(f_content, encoding="utf-8")
+                                            written_files.append(rel)
+            except Exception:
+                pass
+
+    # 2. Search for individual JSON tool call blobs (write_file, create_file, etc.)
     pos = 0
     while True:
         idx = clean_text.find('"write_file"', pos)
@@ -57,7 +85,7 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
         start_brace = clean_text.rfind("{", 0, idx)
         if start_brace != -1:
             try:
-                decoder = json.JSONDecoder()
+                decoder = json.JSONDecoder(strict=False)
                 obj, _ = decoder.raw_decode(clean_text[start_brace:])
                 if isinstance(obj, dict):
                     tool_name = obj.get("name") or obj.get("tool")
@@ -65,7 +93,7 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
                         args = obj.get("arguments") or obj.get("parameters") or {}
                         if isinstance(args, str):
                             try:
-                                args = json.loads(args)
+                                args = json.loads(args, strict=False)
                             except Exception:
                                 args = {}
                         file_path = args.get("path") or args.get("file_path") or args.get("filepath")
@@ -82,7 +110,7 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
                 pass
         pos = idx + 12
 
-    # 2. Markdown fenced code blocks with filepath headers
+    # 3. Markdown fenced code blocks with filepath headers
     block_pattern = re.compile(
         r"```[a-zA-Z0-9_-]*(?:\s+path=([^\s\n]+))?\n(?:#\s*(?:filepath|filename):\s*([^\s\n]+)\n)?(.*?)```",
         re.DOTALL,
