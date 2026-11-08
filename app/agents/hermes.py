@@ -266,6 +266,51 @@ def parse_hermes_output(
     except (json.JSONDecodeError, TypeError):
         pass
 
+    # Check for structured markdown fenced JSON or tool call array
+    clean_no_ansi = _ANSI_ESCAPE_RE.sub("", clean_stdout).strip()
+    clean_no_ansi = re.sub(r"\\'", "'", clean_no_ansi)
+
+    json_candidate = clean_no_ansi
+    if json_candidate.startswith("```json"):
+        json_candidate = json_candidate[7:]
+    elif json_candidate.startswith("```"):
+        json_candidate = json_candidate[3:]
+    if json_candidate.endswith("```"):
+        json_candidate = json_candidate[:-3]
+    json_candidate = json_candidate.strip()
+
+    try:
+        parsed_json = json.loads(json_candidate, strict=False)
+        items = parsed_json if isinstance(parsed_json, list) else [parsed_json]
+        formatted_messages: list[str] = []
+        for item in items:
+            if isinstance(item, dict):
+                t_name = item.get("name") or item.get("tool")
+                if t_name in ("write_file", "create_file"):
+                    args = item.get("arguments") or item.get("parameters") or {}
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args, strict=False)
+                        except Exception:
+                            args = {}
+                    p = args.get("path") or args.get("file_path") or ""
+                    c = args.get("content") or ""
+                    if p and c:
+                        formatted_messages.append(f"📄 **{p}**\n\n{c}")
+                    elif c:
+                        formatted_messages.append(c)
+                elif "text" in item:
+                    formatted_messages.append(str(item["text"]))
+        if formatted_messages:
+            return AgentRunResult(
+                summary_text=formatted_messages[-1][:200],
+                assistant_messages=formatted_messages,
+                native_session_id=fallback_session_id,
+                model_name=fallback_model,
+            )
+    except Exception:
+        pass
+
     # Line-based fallback parsing
     messages: list[str] = []
     questions: list[str] = []
