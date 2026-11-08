@@ -95,6 +95,32 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
     clean_text = _ANSI_ESCAPE_RE.sub("", raw_text)
     # Sanitize invalid single-quote escapes in model-generated JSON
     clean_text = re.sub(r"\\'", "'", clean_text)
+    clean_text = re.sub(r'\\(?![\\"/bfnrtu]|u[0-9a-fA-F]{4})', r'\\\\', clean_text)
+
+    def _resolve_target_safely(file_path: str) -> Path | None:
+        p = Path(file_path)
+        if p.is_absolute():
+            if p.is_relative_to(resolved_base):
+                return p
+            # Check if path contains repo directory name
+            repo_name = (
+                resolved_base.parent.parent.name
+                if ".worktrees" in resolved_base.parts
+                else resolved_base.name
+            )
+            if repo_name in p.parts:
+                idx = p.parts.index(repo_name)
+                rel_parts = p.parts[idx + 1 :]
+                if rel_parts:
+                    cand = (resolved_base / Path(*rel_parts)).resolve()
+                    if cand.is_relative_to(resolved_base):
+                        return cand
+            cand = (resolved_base / p.name).resolve()
+            if cand.is_relative_to(resolved_base):
+                return cand
+            return None
+        cand = (resolved_base / file_path).resolve()
+        return cand if cand.is_relative_to(resolved_base) else None
 
     # 1. Search for JSON array of tool calls: [ {"name": "write_file", ...}, ... ]
     arr_start = clean_text.find("[")
@@ -102,7 +128,7 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
         arr_end = clean_text.rfind("]")
         if arr_end > arr_start:
             try:
-                candidate_arr = json.loads(clean_text[arr_start:arr_end + 1], strict=False)
+                candidate_arr = json.loads(clean_text[arr_start : arr_end + 1], strict=False)
                 if isinstance(candidate_arr, list):
                     for item in candidate_arr:
                         if isinstance(item, dict):
@@ -112,8 +138,8 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
                                 f_path = t_args.get("path") or t_args.get("file_path") or t_args.get("filepath")
                                 f_content = t_args.get("content")
                                 if f_path and f_content is not None:
-                                    target = (resolved_base / f_path).resolve()
-                                    if target.is_relative_to(resolved_base):
+                                    target = _resolve_target_safely(f_path)
+                                    if target is not None:
                                         rel = str(target.relative_to(resolved_base))
                                         if rel not in written_files:
                                             target.parent.mkdir(parents=True, exist_ok=True)
@@ -147,8 +173,8 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
                         file_path = args.get("path") or args.get("file_path") or args.get("filepath")
                         content = args.get("content")
                         if file_path and content is not None:
-                            target = (resolved_base / file_path).resolve()
-                            if target.is_relative_to(resolved_base):
+                            target = _resolve_target_safely(file_path)
+                            if target is not None:
                                 rel = str(target.relative_to(resolved_base))
                                 if rel not in written_files:
                                     target.parent.mkdir(parents=True, exist_ok=True)
@@ -220,9 +246,13 @@ def parse_hermes_output(
     clean_stdout = (stdout_text or "").strip()
     clean_stderr = (stderr_text or "").strip()
 
-    # Try JSON parsing first (whole payload or line-delimited)
+    clean_no_ansi = _ANSI_ESCAPE_RE.sub("", clean_stdout).strip()
+    clean_no_ansi = re.sub(r"\\'", "'", clean_no_ansi)
+    clean_no_ansi = re.sub(r'\\(?![\\"/bfnrtu]|u[0-9a-fA-F]{4})', r'\\\\', clean_no_ansi)
+
+    # 1. Try JSON parsing first (whole payload)
     try:
-        data = json.loads(clean_stdout)
+        data = json.loads(clean_no_ansi, strict=False)
         if isinstance(data, dict):
             summary = str(data.get("summary") or data.get("text") or data.get("response") or "Completed")
             messages = data.get("assistant_messages") or data.get("messages") or []
@@ -266,52 +296,65 @@ def parse_hermes_output(
     except (json.JSONDecodeError, TypeError):
         pass
 
-    # Check for structured markdown fenced JSON or tool call array
-    clean_no_ansi = _ANSI_ESCAPE_RE.sub("", clean_stdout).strip()
-    clean_no_ansi = re.sub(r"\\'", "'", clean_no_ansi)
+    # 2. Check for structured markdown fenced JSON or tool call candidates
+    fenced_blocks = re.findall(r"```(?:json)?\s*([\{\[].*?[\}\]])\s*```", clean_no_ansi, re.DOTALL)
+    candidates = list(fenced_blocks)
+    if not candidates:
+        arr_start = clean_no_ansi.find("[")
+        arr_end = clean_no_ansi.rfind("]")
+        if arr_start != -1 and arr_end > arr_start:
+            candidates.append(clean_no_ansi[arr_start : arr_end + 1])
+        else:
+            obj_start = clean_no_ansi.find("{")
+            obj_end = clean_no_ansi.rfind("}")
+            if obj_start != -1 and obj_end > obj_start:
+                candidates.append(clean_no_ansi[obj_start : obj_end + 1])
 
-    json_candidate = clean_no_ansi
-    if json_candidate.startswith("```json"):
-        json_candidate = json_candidate[7:]
-    elif json_candidate.startswith("```"):
-        json_candidate = json_candidate[3:]
-    if json_candidate.endswith("```"):
-        json_candidate = json_candidate[:-3]
-    json_candidate = json_candidate.strip()
+    formatted_messages: list[str] = []
+    for cand in candidates:
+        try:
+            parsed_json = json.loads(cand, strict=False)
+            items = parsed_json if isinstance(parsed_json, list) else [parsed_json]
+            for item in items:
+                if isinstance(item, dict):
+                    t_name = item.get("name") or item.get("tool")
+                    if t_name in ("write_file", "create_file"):
+                        args = item.get("arguments") or item.get("parameters") or {}
+                        if isinstance(args, str):
+                            try:
+                                args = json.loads(args, strict=False)
+                            except Exception:
+                                args = {}
+                        p = args.get("path") or args.get("file_path") or args.get("filepath") or ""
+                        c = args.get("content") or ""
+                        if p and c:
+                            formatted_messages.append(f"📄 **{p}**\n\n{c}")
+                        elif c:
+                            formatted_messages.append(c)
+                    elif t_name in ("command", "bash", "execute"):
+                        args = item.get("arguments") or item.get("parameters") or {}
+                        if isinstance(args, str):
+                            try:
+                                args = json.loads(args, strict=False)
+                            except Exception:
+                                args = {}
+                        cmd = args.get("command") or args.get("cmd") or ""
+                        if cmd:
+                            formatted_messages.append(f"💻 **Command**\n\n```bash\n{cmd}\n```")
+                    elif "text" in item:
+                        formatted_messages.append(str(item["text"]))
+        except Exception:
+            pass
 
-    try:
-        parsed_json = json.loads(json_candidate, strict=False)
-        items = parsed_json if isinstance(parsed_json, list) else [parsed_json]
-        formatted_messages: list[str] = []
-        for item in items:
-            if isinstance(item, dict):
-                t_name = item.get("name") or item.get("tool")
-                if t_name in ("write_file", "create_file"):
-                    args = item.get("arguments") or item.get("parameters") or {}
-                    if isinstance(args, str):
-                        try:
-                            args = json.loads(args, strict=False)
-                        except Exception:
-                            args = {}
-                    p = args.get("path") or args.get("file_path") or ""
-                    c = args.get("content") or ""
-                    if p and c:
-                        formatted_messages.append(f"📄 **{p}**\n\n{c}")
-                    elif c:
-                        formatted_messages.append(c)
-                elif "text" in item:
-                    formatted_messages.append(str(item["text"]))
-        if formatted_messages:
-            return AgentRunResult(
-                summary_text=formatted_messages[-1][:200],
-                assistant_messages=formatted_messages,
-                native_session_id=fallback_session_id,
-                model_name=fallback_model,
-            )
-    except Exception:
-        pass
+    if formatted_messages:
+        return AgentRunResult(
+            summary_text=formatted_messages[-1][:200],
+            assistant_messages=formatted_messages,
+            native_session_id=fallback_session_id,
+            model_name=fallback_model,
+        )
 
-    # Line-based fallback parsing
+    # 3. Line-based fallback parsing
     messages: list[str] = []
     questions: list[str] = []
     proposals: list[AgentProposal] = []
@@ -320,9 +363,20 @@ def parse_hermes_output(
     session_id: str | None = fallback_session_id
     model_name: str = fallback_model
 
+    regular_block: list[str] = []
+
+    def flush_regular() -> None:
+        if regular_block:
+            combined = "\n".join(regular_block).strip()
+            if combined:
+                messages.append(combined)
+            regular_block.clear()
+
     for line in clean_stdout.splitlines():
         trimmed = line.strip()
         if not trimmed:
+            if regular_block:
+                regular_block.append("")
             continue
 
         # Check for JSON line
@@ -332,10 +386,15 @@ def parse_hermes_output(
                 if isinstance(line_data, dict):
                     event = line_data.get("event") or line_data.get("type")
                     if event == "assistant_text" and "text" in line_data:
+                        flush_regular()
                         messages.append(str(line_data["text"]))
+                        continue
                     elif event == "question" and "question" in line_data:
+                        flush_regular()
                         questions.append(str(line_data["question"]))
+                        continue
                     elif event == "proposal" and "proposal_type" in line_data:
+                        flush_regular()
                         try:
                             ptype = ProposalType(str(line_data["proposal_type"]))
                             proposals.append(
@@ -346,6 +405,7 @@ def parse_hermes_output(
                             )
                         except ValueError:
                             pass
+                        continue
                     elif "session_id" in line_data:
                         session_id = str(line_data["session_id"])
                     if "prompt_tokens" in line_data:
@@ -359,6 +419,7 @@ def parse_hermes_output(
         # Regex token count search
         token_match = re.search(r"prompt_tokens=(\d+).*?completion_tokens=(\d+)", trimmed)
         if token_match:
+            flush_regular()
             prompt_tokens = int(token_match.group(1))
             completion_tokens = int(token_match.group(2))
             continue
@@ -366,11 +427,14 @@ def parse_hermes_output(
         # Session match
         session_match = re.search(r"(?:session_id|session):\s*([A-Za-z0-9_-]+)", trimmed)
         if session_match:
+            flush_regular()
             session_id = session_match.group(1)
             continue
 
         # Regular message line
-        messages.append(trimmed)
+        regular_block.append(line)
+
+    flush_regular()
 
     summary = messages[-1] if messages else "Hermes run completed."
     return AgentRunResult(

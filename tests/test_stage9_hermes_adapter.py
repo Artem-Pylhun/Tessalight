@@ -211,3 +211,30 @@ def test_hermes_adapter_records_error_on_cli_failure(tmp_path: Path) -> None:
     )
     with pytest.raises(RuntimeError, match="Hermes execution failed"):
         adapter.execute(req)
+
+
+def test_parse_hermes_tool_call_with_windows_paths_and_fenced_json(tmp_path: Path) -> None:
+    from app.agents.hermes import extract_and_apply_workspace_writes
+
+    raw_output = r"""```json
+{
+  "name": "write_file",
+  "arguments": {
+    "path": "F:\Code\GitDigest\docs\start_application.md",
+    "content": "# How to Start the GitDigest Application\n\n## Prerequisites\n\n- Python 3.8+\n"
+  }
+}
+```"""
+    result = parse_hermes_output(raw_output)
+    assert len(result.assistant_messages) == 1
+    assert "start_application.md" in result.assistant_messages[0]
+    assert "How to Start the GitDigest Application" in result.assistant_messages[0]
+
+    # Test file writing to target directory
+    repo_dir = tmp_path / "GitDigest"
+    repo_dir.mkdir(parents=True)
+    written = extract_and_apply_workspace_writes(raw_output, repo_dir)
+    assert len(written) == 1
+    created_file = repo_dir / "docs" / "start_application.md"
+    assert created_file.exists()
+    assert "# How to Start the GitDigest Application" in created_file.read_text(encoding="utf-8")
