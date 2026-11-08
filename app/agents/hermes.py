@@ -88,6 +88,23 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
                     target.write_text(code_content, encoding="utf-8")
                     written_files.append(rel)
 
+    # 3. Look for filename headings immediately before code blocks
+    pre_block_pattern = re.compile(
+        r"(?:###?\s*[`\"']?([a-zA-Z0-9_\-./\\]+\.[a-zA-Z0-9]+)[`\"']?|(?:File|Create|Filename):\s*[`\"']?([a-zA-Z0-9_\-./\\]+\.[a-zA-Z0-9]+)[`\"']?)\s*\n\s*```[a-zA-Z0-9_-]*\n(.*?)```",
+        re.DOTALL,
+    )
+    for m in pre_block_pattern.finditer(raw_text):
+        rel_path = (m.group(1) or m.group(2) or "").strip().strip("`'\"")
+        code_content = m.group(3)
+        if rel_path and code_content:
+            target = (resolved_base / rel_path).resolve()
+            if target.is_relative_to(resolved_base):
+                rel = str(target.relative_to(resolved_base))
+                if rel not in written_files:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(code_content, encoding="utf-8")
+                    written_files.append(rel)
+
     return written_files
 
 
@@ -310,12 +327,21 @@ class HermesAgentAdapter(CodingAgentAdapter):
             mcp_config_path = tmp_mcp.name
 
         try:
+            prompt = request.prompt_text
+            if request.execution_mode == ExecutionMode.WORKSPACE_WRITE:
+                prompt += (
+                    "\n\nIMPORTANT: For every file you create or update, output the full file contents "
+                    "in a markdown code block with the relative file path on the first line, formatted as:\n"
+                    "```python\n# filepath: relative/path/to/file.py\n<complete code here>\n```\n"
+                    "or output a write_file tool call in JSON."
+                )
+
             # Build fixed argument array (NO shell=True, NO string interpolation)
             cmd: list[str] = [
                 self._binary_path,
                 "chat",
                 "-q",
-                request.prompt_text,
+                prompt,
                 "--oneshot",
                 "--yolo",
             ]
