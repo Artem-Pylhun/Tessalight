@@ -66,7 +66,12 @@ class ApprovalService:
                 raise ValidationError(f"{proposal_type} requires a non-empty 'title'.")
             normalized_payload["title"] = title
         elif proposal_type == ProposalType.PROPOSE_PLAN:
-            title = str(normalized_payload.get("title", "")).strip()
+            title = str(
+                normalized_payload.get("title")
+                or normalized_payload.get("description")
+                or normalized_payload.get("plan_title")
+                or "Implementation Plan"
+            ).strip()
             if not title:
                 raise ValidationError("propose_plan requires a non-empty 'title'.")
             normalized_payload["title"] = title
@@ -78,8 +83,17 @@ class ApprovalService:
             clean_steps: list[dict[str, str]] = []
             for idx, item in enumerate(raw_steps, start=1):
                 if isinstance(item, dict):
-                    st_title = str(item.get("title", "")).strip()
-                    st_desc = str(item.get("description", "")).strip()
+                    st_title = str(
+                        item.get("title")
+                        or item.get("step")
+                        or item.get("name")
+                        or ""
+                    ).strip()
+                    st_desc = str(
+                        item.get("description")
+                        or item.get("details")
+                        or ""
+                    ).strip()
                 elif isinstance(item, str):
                     st_title = (item or "").strip()
                     st_desc = ""

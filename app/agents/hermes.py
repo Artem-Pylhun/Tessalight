@@ -311,6 +311,8 @@ def parse_hermes_output(
                 candidates.append(clean_no_ansi[obj_start : obj_end + 1])
 
     formatted_messages: list[str] = []
+    proposals: list[AgentProposal] = []
+    questions: list[str] = []
     for cand in candidates:
         try:
             parsed_json = json.loads(cand, strict=False)
@@ -318,13 +320,14 @@ def parse_hermes_output(
             for item in items:
                 if isinstance(item, dict):
                     t_name = item.get("name") or item.get("tool")
+                    args = item.get("arguments") or item.get("parameters") or {}
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args, strict=False)
+                        except Exception:
+                            args = {}
+
                     if t_name in ("write_file", "create_file"):
-                        args = item.get("arguments") or item.get("parameters") or {}
-                        if isinstance(args, str):
-                            try:
-                                args = json.loads(args, strict=False)
-                            except Exception:
-                                args = {}
                         p = args.get("path") or args.get("file_path") or args.get("filepath") or ""
                         c = args.get("content") or ""
                         if p and c:
@@ -332,24 +335,105 @@ def parse_hermes_output(
                         elif c:
                             formatted_messages.append(c)
                     elif t_name in ("command", "bash", "execute"):
-                        args = item.get("arguments") or item.get("parameters") or {}
-                        if isinstance(args, str):
-                            try:
-                                args = json.loads(args, strict=False)
-                            except Exception:
-                                args = {}
                         cmd = args.get("command") or args.get("cmd") or ""
                         if cmd:
                             formatted_messages.append(f"💻 **Command**\n\n```bash\n{cmd}\n```")
+                    elif t_name == "propose_plan":
+                        p_title = str(
+                            args.get("title")
+                            or args.get("description")
+                            or args.get("plan_title")
+                            or "Implementation Plan"
+                        ).strip()
+                        raw_steps = args.get("steps") or args.get("tasks") or []
+                        clean_steps: list[dict[str, str]] = []
+                        for st in raw_steps:
+                            if isinstance(st, dict):
+                                st_t = str(
+                                    st.get("title")
+                                    or st.get("step")
+                                    or st.get("name")
+                                    or ""
+                                ).strip()
+                                st_d = str(
+                                    st.get("description")
+                                    or st.get("details")
+                                    or ""
+                                ).strip()
+                                if st_t:
+                                    clean_steps.append({"title": st_t, "description": st_d})
+                            elif isinstance(st, str) and st.strip():
+                                clean_steps.append({"title": st.strip(), "description": ""})
+                        if clean_steps:
+                            plan_payload = {
+                                "title": p_title,
+                                "description": str(args.get("description") or "").strip(),
+                                "steps": clean_steps,
+                            }
+                            proposals.append(
+                                AgentProposal(
+                                    proposal_type=ProposalType.PROPOSE_PLAN,
+                                    payload=plan_payload,
+                                )
+                            )
+                            step_md = "\n".join(
+                                f"{idx}. **{s['title']}**" + (f": {s['description']}" if s['description'] else "")
+                                for idx, s in enumerate(clean_steps, start=1)
+                            )
+                            formatted_messages.append(f"📋 **Proposed Plan: {p_title}**\n\n{step_md}")
+                    elif t_name in ("create_task", "propose_task"):
+                        t_title = str(args.get("title") or args.get("name") or "New Task").strip()
+                        t_desc = str(args.get("description") or "").strip()
+                        proposals.append(
+                            AgentProposal(
+                                proposal_type=ProposalType.CREATE_TASK,
+                                payload={"title": t_title, "description": t_desc},
+                            )
+                        )
+                        formatted_messages.append(
+                            f"📌 **Proposed Task: {t_title}**" + (f"\n\n{t_desc}" if t_desc else "")
+                        )
+                    elif t_name in ("create_work_item", "propose_work_item"):
+                        wi_title = str(args.get("title") or "New Work Item").strip()
+                        wi_desc = str(args.get("description") or "").strip()
+                        wi_kind = str(args.get("kind") or "feature").strip()
+                        proposals.append(
+                            AgentProposal(
+                                proposal_type=ProposalType.CREATE_WORK_ITEM,
+                                payload={"title": wi_title, "description": wi_desc, "kind": wi_kind},
+                            )
+                        )
+                        formatted_messages.append(
+                            f"🎯 **Proposed Work Item: {wi_title}** ({wi_kind})"
+                            + (f"\n\n{wi_desc}" if wi_desc else "")
+                        )
+                    elif t_name in ("write_obsidian_note", "propose_obsidian_note"):
+                        n_title = str(args.get("title") or "Note").strip()
+                        n_content = str(args.get("content") or "").strip()
+                        n_rel = str(args.get("rel_path") or f"{n_title}.md").strip()
+                        proposals.append(
+                            AgentProposal(
+                                proposal_type=ProposalType.WRITE_OBSIDIAN_NOTE,
+                                payload={"title": n_title, "content": n_content, "rel_path": n_rel},
+                            )
+                        )
+                        formatted_messages.append(f"📝 **Proposed Obsidian Note: {n_title}**\n\n{n_content}")
+                    elif t_name in ("ask_user", "question"):
+                        q = str(args.get("question") or args.get("text") or "").strip()
+                        if q:
+                            questions.append(q)
+                            formatted_messages.append(f"❓ **Question:** {q}")
                     elif "text" in item:
                         formatted_messages.append(str(item["text"]))
         except Exception:
             pass
 
-    if formatted_messages:
+    if formatted_messages or proposals or questions:
         return AgentRunResult(
-            summary_text=formatted_messages[-1][:200],
-            assistant_messages=formatted_messages,
+            summary_text=formatted_messages[-1][:200] if formatted_messages else "Completed",
+            assistant_messages=formatted_messages or ["Action proposal generated."],
+            proposals=proposals,
+            questions=questions,
             native_session_id=fallback_session_id,
             model_name=fallback_model,
         )

@@ -238,3 +238,35 @@ def test_parse_hermes_tool_call_with_windows_paths_and_fenced_json(tmp_path: Pat
     created_file = repo_dir / "docs" / "start_application.md"
     assert created_file.exists()
     assert "# How to Start the GitDigest Application" in created_file.read_text(encoding="utf-8")
+
+
+def test_parse_hermes_tool_call_propose_plan() -> None:
+    raw_output = r"""```json
+{
+  "name": "propose_plan",
+  "arguments": {
+    "work_item_id": "#6",
+    "description": "I need you to write document about how to start the application.",
+    "steps": [
+      {
+        "step": "Identify the necessary components for starting the application.",
+        "details": "Review the codebase and identify the critical components and dependencies."
+      },
+      {
+        "step": "Create a directory for the documentation.",
+        "details": "Ensure there is a designated folder within the repository."
+      }
+    ]
+  }
+}
+```"""
+    result = parse_hermes_output(raw_output)
+    assert len(result.proposals) == 1
+    prop = result.proposals[0]
+    assert prop.proposal_type == ProposalType.PROPOSE_PLAN
+    assert prop.payload["title"] == "I need you to write document about how to start the application."
+    assert len(prop.payload["steps"]) == 2
+    assert prop.payload["steps"][0]["title"] == "Identify the necessary components for starting the application."
+    assert len(result.assistant_messages) == 1
+    assert "Proposed Plan" in result.assistant_messages[0]
+    assert "Identify the necessary components" in result.assistant_messages[0]
