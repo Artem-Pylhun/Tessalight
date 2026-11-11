@@ -1,41 +1,41 @@
-<details class="settings-drawer" id="settings-paths-drawer" style="margin-bottom: 0.75rem; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.5rem 0.75rem; background: rgba(15, 23, 42, 0.45);">
-  <summary style="cursor: pointer; font-size: 0.85rem; font-weight: 600; color: var(--accent); user-select: none; display: flex; align-items: center; justify-content: space-between;">
+<details class="settings-drawer" id="settings-paths-drawer" style="margin-bottom: 0.75rem; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.5rem 0.75rem; background: var(--card);">
+  <summary style="cursor: pointer; font-size: var(--fs-sm); font-weight: 600; color: var(--accent); user-select: none; display: flex; align-items: center; justify-content: space-between;">
     <span>&#9881; Environment Roots &amp; Windows Folder Setup</span>
-    <span class="muted" style="font-size: 0.75rem; font-weight: normal;">Configure CODE_ROOT &amp; VAULT_ROOT</span>
+    <span class="muted" style="font-size: var(--fs-xs); font-weight: normal;">Configure CODE_ROOT &amp; VAULT_ROOT</span>
   </summary>
 
   <form method="post" action="/settings/paths" hx-post="/settings/paths" hx-target="#settings-paths-container" hx-swap="innerHTML" style="margin-top: 0.65rem;">
     <div style="margin-bottom: 0.65rem;">
-      <label style="display: block; font-size: 0.8rem; font-weight: 500; margin-bottom: 0.25rem;">
+      <label style="display: block; font-size: var(--fs-sm); font-weight: 500; margin-bottom: 0.25rem;">
         Code Repositories Root (<code>CODE_ROOT</code>)
       </label>
       <div style="display: flex; gap: 0.4rem; align-items: center;">
         <input type="text" id="setting_code_root" name="code_root" value="{{ code_root }}" placeholder="F:\Code" style="flex: 1;">
         <button type="button" class="btn-small btn-secondary" onclick="browseDirectory('setting_code_root', 'Select Code Root Directory')">&#128193; Browse...</button>
       </div>
-      <span class="muted" style="font-size: 0.75rem;">Root directory containing your Git software projects (e.g. <code>F:\Code</code>).</span>
+      <span class="muted" style="font-size: var(--fs-xs);">Root directory containing your Git software projects (e.g. <code>F:\Code</code>).</span>
     </div>
 
     <div style="margin-bottom: 0.65rem;">
-      <label style="display: block; font-size: 0.8rem; font-weight: 500; margin-bottom: 0.25rem;">
+      <label style="display: block; font-size: var(--fs-sm); font-weight: 500; margin-bottom: 0.25rem;">
         Obsidian Vault Root (<code>VAULT_ROOT</code>)
       </label>
       <div style="display: flex; gap: 0.4rem; align-items: center;">
         <input type="text" id="setting_vault_root" name="vault_root" value="{{ vault_root }}" placeholder="S:\Coding" style="flex: 1;">
         <button type="button" class="btn-small btn-secondary" onclick="browseDirectory('setting_vault_root', 'Select Obsidian Vault Root')">&#128193; Browse...</button>
       </div>
-      <span class="muted" style="font-size: 0.75rem;">Path to your Obsidian vault root (e.g. <code>S:\Coding</code>). Vault access is strictly path-jailed.</span>
+      <span class="muted" style="font-size: var(--fs-xs);">Path to your Obsidian vault root (e.g. <code>S:\Coding</code>). Vault access is strictly path-jailed.</span>
     </div>
 
     <div style="margin-bottom: 0.65rem;">
-      <label style="display: block; font-size: 0.8rem; font-weight: 500; margin-bottom: 0.25rem;">
+      <label style="display: block; font-size: var(--fs-sm); font-weight: 500; margin-bottom: 0.25rem;">
         Agent Turn Timeout (seconds) (<code>TESSELLA_RUN_TIMEOUT_SECONDS</code>)
       </label>
       <div style="display: flex; gap: 0.4rem; align-items: center;">
         <input type="number" id="setting_timeout" name="run_timeout_seconds" value="{{ run_timeout_seconds or 600 }}" min="30" max="3600" step="30" style="flex: 1;">
-        <span class="muted" style="font-size: 0.8rem; white-space: nowrap;">sec (~{{ ((run_timeout_seconds or 600) / 60) | round(1) }} min)</span>
+        <span class="muted" style="font-size: var(--fs-sm); white-space: nowrap;">sec (~{{ ((run_timeout_seconds or 600) / 60) | round(1) }} min)</span>
       </div>
-      <span class="muted" style="font-size: 0.75rem;">Max execution time per agent turn. Default is 600s (10 min). Increase to 900s–1800s for large tasks.</span>
+      <span class="muted" style="font-size: var(--fs-xs);">Max execution time per agent turn. Default is 600s (10 min). Increase to 900s–1800s for large tasks.</span>
     </div>
 
     <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-top: 0.5rem; flex-wrap: wrap;">

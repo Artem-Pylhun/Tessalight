@@ -1,0 +1,30 @@
+<div class="eval-matrix-body"{% if pending %} hx-get="/projects/{{ project_id }}/evals" hx-trigger="every 3s" hx-target="#eval-matrix-panel"{% endif %}>
+  <div class="eval-summary">
+    <div>
+      <strong>Built-in Eval Suite</strong>
+      <small>{{ summary.total_cases }} case result{{ '' if summary.total_cases == 1 else 's' }} &middot; pass rate {{ '%.0f' | format(summary.pass_rate * 100) }}%{% if pending %} &middot; {{ pending }} queued/running{% endif %}</small>
+    </div>
+    <form hx-post="/projects/{{ project_id }}/evals/run" hx-target="#eval-matrix-panel" style="display:inline; margin:0;">
+      <button type="submit" class="cyan-action">Run suite</button>
+    </form>
+  </div>
+  {% if evals %}
+  <div class="eval-table">
+    <div>
+      <b>CASE</b><b>ADAPTER</b><b>PASSED</b><b>PLAN VALIDITY</b><b>SCOPE ADHERENCE</b><b>TOOL CORRECTNESS</b>
+    </div>
+    {% for e in evals %}
+    <div>
+      <strong>{{ e.suite_name }} / {{ e.case_name }}</strong>
+      <span>{{ e.adapter_name }}</span>
+      <span class="{{ 'pass' if e.passed else 'fail' }}">{{ 'PASS' if e.passed else 'FAIL' }}</span>
+      <span>{{ 'yes' if e.plan_valid else 'no' }}</span>
+      <span>{{ 'yes' if e.scope_adherent else 'no' }}</span>
+      <span>{{ 'yes' if e.tool_correct else 'no' }}</span>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty-state" style="padding: 14px; font-size: var(--fs-base); color: var(--muted);">No eval results yet. Run the suite to populate this matrix.</div>
+  {% endif %}
+</div>

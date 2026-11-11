@@ -103,8 +103,57 @@ def test_abandoned_terminal_state_and_immutable_event_log(
     assert len(events) == 2
     with pytest.raises(sqlite3.IntegrityError, match="append-only"):
         db_conn.execute("DELETE FROM work_item_events WHERE id = ?", (events[0].id,))
-    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+    with pytest.raises( sqlite3.IntegrityError, match="append-only"):
         db_conn.execute(
             "UPDATE work_item_events SET to_status = 'DONE' WHERE id = ?",
             (events[1].id,),
         )
+
+
+def test_flexible_multi_hop_transition_and_markdown_plan_extraction(
+    db_conn: sqlite3.Connection, settings: Settings
+) -> None:
+    from app.agents.hermes import _extract_markdown_plan_steps, parse_hermes_output
+    from app.models import ProposalType
+
+    proj = ProjectService(db_conn, settings).register_project(
+        name="Alpha", repo_path="$CODE_ROOT/alpha"
+    )
+    svc = WorkItemService(db_conn)
+    item = svc.create_work_item(project_id=proj.id, title="Flexible jump test")
+
+    # Jump directly from BACKLOG -> IN_PROGRESS via transition_status_flexible
+    updated = svc.transition_status_flexible(
+        item.id, WorkItemStatus.IN_PROGRESS, actor=ActorType.HUMAN, reason="Quick start"
+    )
+    assert updated.status == WorkItemStatus.IN_PROGRESS
+
+    # Jump directly from IN_PROGRESS -> DONE via transition_status_flexible
+    done_item = svc.transition_status_flexible(
+        item.id, WorkItemStatus.DONE, actor=ActorType.HUMAN, reason="Quick finish"
+    )
+    assert done_item.status == WorkItemStatus.DONE
+
+    # Agents are still blocked from marking DONE even via transition_status_flexible
+    item2 = svc.create_work_item(project_id=proj.id, title="Agent blocked test")
+    with pytest.raises(InvalidTransitionError):
+        svc.transition_status_flexible(
+            item2.id, WorkItemStatus.DONE, actor=ActorType.AGENT
+        )
+
+    # Verify Markdown plan fallback extraction when local LLM outputs numbered Markdown steps
+    raw_md = (
+        "# GitDigest CLI Implementation Plan\n\n"
+        "1. **Create CLI parser**: Build argparse CLI in gitdigest.py\n"
+        "2. **Add Git log collector**: Run git log with subprocess\n"
+        "3. **Write unit tests**: Add pytest suite in tests/test_gitdigest.py\n"
+    )
+    title, steps = _extract_markdown_plan_steps(raw_md)
+    assert title == "GitDigest CLI Implementation Plan"
+    assert len(steps) == 3
+    assert steps[0]["title"] == "Create CLI parser"
+
+    parsed = parse_hermes_output(raw_md, workflow_type="plan")
+    assert len(parsed.proposals) == 1
+    assert parsed.proposals[0].proposal_type == ProposalType.PROPOSE_PLAN
+    assert len(parsed.proposals[0].payload["steps"]) == 3

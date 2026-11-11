@@ -1,0 +1,83 @@
+{# Documentation block for a work item in review/done. Expects wi, wi_docs, docs_mode ('summary' | 'list'), vault_root. #}
+{% set _d = wi_docs.get(wi.id) if wi_docs is defined and wi_docs else none %}
+{% if _d %}
+{% set _back = '/?view=workstation&wi=' ~ wi.id %}
+{% set _np = _d.pending | length %}
+{% set _na = _d.auto | length %}
+{% if docs_mode == 'summary' %}
+<div class="wf-docs" data-docs-for="{{ wi.id }}" data-docs-state="{{ 'pending' if _np else 'auto' }}">
+  {% if _np %}
+  <div class="wf-docs-copy">
+    <span class="wf-chip amber">Documentation</span>
+    <strong>{% if wi.status | string == 'DONE' %}{{ _np }} documentation update{{ '' if _np == 1 else 's' }} still pending &mdash; review them{% else %}Documentation: {{ _np }} note update{{ '' if _np == 1 else 's' }} pending{% endif %}</strong>
+  </div>
+  <div class="wf-actions">
+    <button type="button" class="wf-btn" data-action="review-notes" onclick="window.openWorkItemCard ? openWorkItemCard({{ wi.id }}, true, false, 'docs') : (document.getElementById('wf-docs-list-{{ wi.id }}') && document.getElementById('wf-docs-list-{{ wi.id }}').setAttribute('open', ''))">Review notes</button>
+    <form method="post" action="/work-items/{{ wi.id }}/approve-notes" class="inline-action-form">
+      <input type="hidden" name="return_to" value="{{ _back }}" />
+      <button type="submit" class="wf-btn primary" data-action="approve-notes">Approve all notes</button>
+    </form>
+  </div>
+  {% endif %}
+  {% if _na and not (wf_in_card is defined and wf_in_card) %}
+  <div class="wf-docs-copy">
+    <span class="wf-chip emerald">Documentation</span>
+    <strong>Documentation updated automatically ({{ _na }} note{{ '' if _na == 1 else 's' }})</strong>
+    <small>{% for ap in _d.auto %}<a href="obsidian://open?path={{ ((vault_root ~ '/' ~ ap.payload.rel_path) | urlencode) }}" title="{{ ap.payload.rel_path }}">{{ ap.payload.rel_path.split('/')[-1] }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</small>
+  </div>
+  {% endif %}
+</div>
+{% elif docs_mode == 'body' %}
+<div class="wf-docs-body" data-docs-body-for="{{ wi.id }}">
+  {% if _na %}
+  <p class="wf-docs-auto">Updated automatically: {% for ap in _d.auto %}<a href="obsidian://open?path={{ ((vault_root ~ '/' ~ ap.payload.rel_path) | urlencode) }}" title="{{ ap.payload.rel_path }}">{{ ap.payload.rel_path.split('/')[-1] }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+  {% endif %}
+  {% for ap in _d.pending %}
+  <div class="wf-doc-note" data-approval="{{ ap.id }}">
+    <div class="wf-approval-copy">
+      <span class="wf-chip {{ 'violet' if ap.run_id else 'cyan' }}">{{ note_origin_label(ap) }}</span>
+      <strong>{{ ap.payload.title or ap.payload.rel_path }}</strong>
+      <code>{{ ap.payload.rel_path }}</code>
+      {% if ap.has_drift %}<small class="wf-warn">{{ ap.drift_warning }} Approving will fail until the proposal is refreshed.</small>{% endif %}
+    </div>
+    {% if ap.diff %}<pre class="pr-note wf-doc-diff">{{ ap.diff }}</pre>{% else %}{% include "partials/proposal_readable.html" %}{% endif %}
+    <div class="wf-actions">
+      <form method="post" action="/approvals/{{ ap.id }}/reject" class="inline-action-form">
+        <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: note rejected" />
+        <button type="submit" class="wf-btn ghost">Reject</button>
+      </form>
+      <form method="post" action="/approvals/{{ ap.id }}/approve" class="inline-action-form">
+        <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: note written" />
+        <button type="submit" class="wf-btn primary">Approve</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% elif _np %}
+<details class="wf-docs-list" id="wf-docs-list-{{ wi.id }}" data-docs-list-for="{{ wi.id }}">
+  <summary>Documentation notes ({{ _np }} pending)</summary>
+  {% for ap in _d.pending %}
+  <div class="wf-doc-note" data-approval="{{ ap.id }}">
+    <div class="wf-approval-copy">
+      <span class="wf-chip {{ 'violet' if ap.run_id else 'cyan' }}">{{ note_origin_label(ap) }}</span>
+      <strong>{{ ap.payload.title or ap.payload.rel_path }}</strong>
+      <code>{{ ap.payload.rel_path }}</code>
+      {% if ap.has_drift %}<small class="wf-warn">{{ ap.drift_warning }} Approving will fail until the proposal is refreshed.</small>{% endif %}
+    </div>
+    {% if ap.diff %}<pre class="pr-note wf-doc-diff">{{ ap.diff }}</pre>{% else %}{% include "partials/proposal_readable.html" %}{% endif %}
+    <div class="wf-actions">
+      <form method="post" action="/approvals/{{ ap.id }}/reject" class="inline-action-form">
+        <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: note rejected" />
+        <button type="submit" class="wf-btn ghost">Reject</button>
+      </form>
+      <form method="post" action="/approvals/{{ ap.id }}/approve" class="inline-action-form">
+        <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: note written" />
+        <button type="submit" class="wf-btn primary">Approve</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+</details>
+{% endif %}
+{% endif %}

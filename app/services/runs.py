@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from app.agents.base import AgentRunRequest, CodingAgentAdapter
@@ -18,6 +19,7 @@ from app.models import (
     ActorType,
     ExecutionMode,
     JsonDict,
+    ProposalType,
     Run,
     RunStatus,
     SessionKind,
@@ -42,8 +44,10 @@ from app.services import (
 )
 from app.services.approvals import ApprovalService
 from app.services.context_packer import ContextPacker
+from app.services.git_hygiene import stage_changes_excluding_junk
 from app.services.git_info import run_git
 from app.services.sessions import SessionService
+from app.services.text_tool_calls import TextToolCallApplier, text_tool_calls_enabled
 from app.services.tasks import TaskService
 from app.services.work_items import WorkItemService
 from app.services.worktrees import WorktreeService
@@ -51,6 +55,32 @@ from app.services.worktrees import WorktreeService
 CODING_WORK_ITEM_KINDS = frozenset(
     {WorkItemKind.FEATURE, WorkItemKind.BUG, WorkItemKind.REFACTOR}
 )
+
+_TRANSIENT_ERROR_SUBSTRINGS: tuple[str, ...] = (
+    "connection refused",
+    "timed out",
+    "timeout",
+    "503",
+    "502",
+    "504",
+    "eof",
+    "empty output",
+    "temporarily unavailable",
+    "connection reset",
+)
+
+
+def is_transient_error(exc: BaseException) -> bool:
+    """Return True if exc is a transient infrastructure/timeout error eligible for bounded retry."""
+    if isinstance(
+        exc,
+        (SecurityViolationError, ValidationError, ConflictError, NotFoundError),
+    ):
+        return False
+    if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired, ConnectionError)):
+        return True
+    msg = str(exc).lower()
+    return any(sub in msg for sub in _TRANSIENT_ERROR_SUBSTRINGS)
 
 
 class RunEventBroadcaster:
@@ -87,6 +117,8 @@ class RunEventBroadcaster:
 
 
 GLOBAL_RUN_BROADCASTER = RunEventBroadcaster()
+
+from app.services.live_output import GLOBAL_LIVE_OUTPUT  # noqa: E402  (imports broadcaster lazily)
 
 
 class RunService:
@@ -125,14 +157,23 @@ class RunService:
         adapter_name: str = "noop",
         model_name: str = "",
         work_item_id: int | None = None,
+        task_id: int | None = None,
         session_id: int | None = None,
         working_directory: str = "",
         prompt_text: str = "",
         start_immediately: bool = False,
+        max_attempts: int = 1,
+        idempotency_key: str | None = None,
     ) -> Run:
         project = self._projects.get_by_id(project_id)
         if project is None:
             raise NotFoundError(f"Project {project_id} does not exist.")
+
+        clean_idem = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
+        if clean_idem is not None:
+            existing_idem = self._repo.get_by_idempotency_key(project_id, clean_idem)
+            if existing_idem is not None:
+                return existing_idem
 
         try:
             resolved_workflow = WorkflowType(str(workflow_type))
@@ -144,7 +185,13 @@ class RunService:
         except ValueError as exc:
             raise ValidationError(f"Invalid execution mode: {execution_mode!r}") from exc
 
-        if resolved_workflow in (WorkflowType.ASK, WorkflowType.RESEARCH, WorkflowType.PLAN):
+        if resolved_workflow in (
+            WorkflowType.ASK,
+            WorkflowType.RESEARCH,
+            WorkflowType.PLAN,
+            WorkflowType.REPLAN,
+            WorkflowType.REVIEW,
+        ):
             if resolved_mode != ExecutionMode.READ_ONLY:
                 raise ValidationError(
                     f"{resolved_workflow} workflows are strictly READ_ONLY; cannot execute with mode {resolved_mode}."
@@ -230,6 +277,7 @@ class RunService:
                 return self._repo.create(
                     project_id=project_id,
                     work_item_id=work_item_id,
+                    task_id=task_id,
                     session_id=session_id,
                     workflow_type=resolved_workflow,
                     execution_mode=resolved_mode,
@@ -238,6 +286,8 @@ class RunService:
                     working_directory=clean_dir,
                     prompt_text=safe_prompt,
                     status=initial_status,
+                    max_attempts=max(1, int(max_attempts)),
+                    idempotency_key=clean_idem,
                 )
         except sqlite3.IntegrityError as exc:
             raise ConflictError(
@@ -309,6 +359,34 @@ class RunService:
                 "Another active WORKSPACE_WRITE run already targets this work item or directory."
             ) from exc
 
+    def _apply_text_tool_calls(self, run: Run, result: Any) -> str:
+        """Apply printed write/edit tool calls from the final assistant text; trace each; return a summary note."""
+        text = "\n".join(result.assistant_messages or []) or (result.summary_text or "")
+        if '"arguments"' not in text and '"parameters"' not in text:
+            return ""
+        try:
+            outcomes = TextToolCallApplier(run.working_directory).apply_text(text)
+        except Exception:
+            return ""
+        applied: list[str] = []
+        for oc in outcomes:
+            if oc.reason == "ignored":
+                continue
+            self.record_trace(
+                run.id,
+                TraceEventType.TOOL_RESULT,
+                {
+                    "text": "\n[TOOL_RESULT] " + oc.message() + "\n",
+                    "tool": oc.tool,
+                    "path": oc.path,
+                    "applied": oc.applied,
+                    "reason": oc.reason,
+                },
+            )
+            if oc.applied and oc.path not in applied:
+                applied.append(oc.path)
+        return ("Applied text tool calls: " + ", ".join(applied)) if applied else ""
+
     def record_trace(
         self,
         run_id: int,
@@ -356,67 +434,219 @@ class RunService:
         adapter: CodingAgentAdapter,
         *,
         context_pack: JsonDict | None = None,
+        retry_backoff_base_seconds: float = 0.02,
+        chain_adapter_factory: Callable[[Run], CodingAgentAdapter] | None = None,
     ) -> Run:
+        """Execute a run, then advance the Implement step chain (the single chain hook).
+
+        ``chain_adapter_factory`` is only passed by synchronous callers (no background worker); it lets
+        the hook run the next step inline. With a worker, the next step is simply left QUEUED.
+        """
+        finished = self._execute_inner(
+            run_id,
+            adapter,
+            context_pack=context_pack,
+            retry_backoff_base_seconds=retry_backoff_base_seconds,
+        )
+        self._advance_chain(finished, chain_adapter_factory)
+        return finished
+
+    def _advance_chain(
+        self,
+        run: Run,
+        factory: Callable[[Run], CodingAgentAdapter] | None,
+    ) -> None:
+        from app.services.step_chain import CHAIN_MARKER, StepChainService, task_id_for_run
+
+        if (
+            self._settings is None
+            or run.status != RunStatus.COMPLETED
+            or run.execution_mode != ExecutionMode.WORKSPACE_WRITE
+            or run.work_item_id is None
+            or CHAIN_MARKER not in (run.prompt_text or "")
+            or task_id_for_run(run) is None
+        ):
+            return
+        try:
+            StepChainService(self._conn, self._settings).advance(self, run, factory)
+        except Exception:
+            import traceback
+
+            traceback.print_exc()
+
+    def _execute_inner(
+        self,
+        run_id: int,
+        adapter: CodingAgentAdapter,
+        *,
+        context_pack: JsonDict | None = None,
+        retry_backoff_base_seconds: float = 0.02,
+    ) -> Run:
+        import os
+
         run = self.get_run(run_id)
         if run.status == RunStatus.QUEUED:
             run = self.start_run(run_id)
         elif run.status != RunStatus.RUNNING:
             raise ConflictError(f"Cannot execute run {run_id} in status {run.status}.")
 
+        lease_owner = f"pid:{os.getpid()}"
+        self._repo.update_heartbeat(run.id, attempt=1, lease_owner=lease_owner)
+
+        from app.services.telemetry import TelemetryService, estimate_cost_usd
+        telemetry = TelemetryService(self._conn)
+        trace_id = telemetry.trace_id_for_run(run.project_id, run.work_item_id, run.id)
+
         start_ns = time.perf_counter_ns()
         try:
-            native_session_id: str | None = None
-            if run.session_id is not None:
-                session = self._sessions.get_by_id(run.session_id)
-                if session is not None:
-                    native_session_id = session.native_session_id
+            with telemetry.start_span(
+                run_id=run.id,
+                trace_id=trace_id,
+                name="agent.run",
+                work_item_id=run.work_item_id,
+                kind="SERVER",
+                attributes={
+                    "gen_ai.system": run.adapter_name,
+                    "tessella.workflow_type": str(run.workflow_type),
+                    "tessella.execution_mode": str(run.execution_mode),
+                    "tessella.run_id": run.id,
+                },
+            ) as root_span:
+                root_span_id = str(root_span["span_id"])
 
-            resolved_pack = context_pack
-            if resolved_pack is None:
-                if self._settings is not None:
-                    resolved_pack = ContextPacker(self._conn, self._settings).build_context_pack(
-                        run.project_id,
-                        work_item_id=run.work_item_id,
-                    )
-                else:
-                    resolved_pack = {"project_id": run.project_id, "workflow": str(run.workflow_type)}
+                native_session_id: str | None = None
+                if run.session_id is not None:
+                    session = self._sessions.get_by_id(run.session_id)
+                    if session is not None:
+                        native_session_id = session.native_session_id
 
-            self.record_trace(
-                run.id,
-                TraceEventType.CONTEXT_PACK,
-                resolved_pack,
-            )
-
-            pre_git_status: str | None = None
-            if run.execution_mode == ExecutionMode.READ_ONLY and run.working_directory:
-                try:
-                    proc = subprocess.run(
-                        ["git", "status", "--porcelain"],
-                        cwd=run.working_directory,
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        shell=False,
-                        check=False,
-                    )
-                    if proc.returncode == 0:
-                        pre_git_status = proc.stdout
-                except OSError:
-                    pass
-
-            result = adapter.execute(
-                AgentRunRequest(
-                    project_id=run.project_id,
+                with telemetry.start_span(
+                    run_id=run.id,
+                    trace_id=trace_id,
+                    parent_span_id=root_span_id,
+                    name="context.pack",
                     work_item_id=run.work_item_id,
-                    workflow_type=run.workflow_type,
-                    execution_mode=run.execution_mode,
-                    working_directory=run.working_directory,
-                    prompt_text=run.prompt_text,
-                    native_session_id=native_session_id,
-                    context_pack=resolved_pack,
+                ) as ctx_span:
+                    resolved_pack = context_pack
+                    if resolved_pack is None:
+                        if self._settings is not None:
+                            resolved_pack = ContextPacker(self._conn, self._settings).build_context_pack(
+                                run.project_id,
+                                work_item_id=run.work_item_id,
+                                query_text=run.prompt_text or "",
+                            )
+                        else:
+                            resolved_pack = {"project_id": run.project_id, "workflow": str(run.workflow_type)}
+                    ctx_span["attributes"]["tessella.has_work_item"] = bool(run.work_item_id)
+
+                self.record_trace(
+                    run.id,
+                    TraceEventType.CONTEXT_PACK,
+                    resolved_pack,
                 )
-            )
+
+                pre_git_status: str | None = None
+                if run.execution_mode == ExecutionMode.READ_ONLY and run.working_directory:
+                    try:
+                        proc = subprocess.run(
+                            ["git", "status", "--porcelain"],
+                            cwd=run.working_directory,
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            shell=False,
+                            check=False,
+                        )
+                        if proc.returncode == 0:
+                            pre_git_status = proc.stdout
+                    except OSError:
+                        pass
+
+                from app.services.step_chain import (
+                    IMPLEMENT_MARKER,
+                    VERIFY_MARKER,
+                    TOOL_CALL_HINT,
+                    detect_text_tool_calls,
+                    step_number,
+                    task_id_for_run,
+                    worktree_snapshot,
+                )
+
+                is_resume_run = (run.prompt_text or "").startswith("User answer:")
+                pre_snap: str | None = None
+                if (
+                    run.execution_mode == ExecutionMode.WORKSPACE_WRITE
+                    and run.working_directory
+                    and not is_resume_run
+                ):
+                    pre_snap = worktree_snapshot(run.working_directory)
+
+                max_attempts = max(1, int(run.max_attempts))
+                result = None
+                with telemetry.start_span(
+                    run_id=run.id,
+                    trace_id=trace_id,
+                    parent_span_id=root_span_id,
+                    name="adapter.execute",
+                    work_item_id=run.work_item_id,
+                    kind="CLIENT",
+                    attributes={"gen_ai.system": run.adapter_name},
+                ) as exec_span:
+                    for attempt in range(1, max_attempts + 1):
+                        self._repo.update_heartbeat(run.id, attempt=attempt, lease_owner=lease_owner)
+                        try:
+                            result = adapter.execute(
+                                AgentRunRequest(
+                                    project_id=run.project_id,
+                                    work_item_id=run.work_item_id,
+                                    workflow_type=run.workflow_type,
+                                    execution_mode=run.execution_mode,
+                                    working_directory=run.working_directory,
+                                    prompt_text=run.prompt_text,
+                                    native_session_id=native_session_id,
+                                    context_pack=resolved_pack,
+                                    output_sink=GLOBAL_LIVE_OUTPUT.sink_for(run.id),
+                                )
+                            )
+                            exec_span["attributes"]["tessella.attempts_used"] = attempt
+                            break
+                        except Exception as attempt_exc:
+                            if self.get_run(run.id).status == RunStatus.CANCELLED:
+                                return self.get_run(run.id)
+                            if attempt < max_attempts and is_transient_error(attempt_exc):
+                                safe_retry_err, _ = redact_secrets(str(attempt_exc))
+                                self.record_trace(
+                                    run.id,
+                                    TraceEventType.GUARDRAIL,
+                                    {
+                                        "event": "transient_retry",
+                                        "attempt": attempt,
+                                        "max_attempts": max_attempts,
+                                        "error": safe_retry_err,
+                                    },
+                                )
+                                if retry_backoff_base_seconds > 0:
+                                    time.sleep(min(retry_backoff_base_seconds * (2 ** (attempt - 1)), 2.0))
+                                continue
+                            raise
+                    assert result is not None
+                    exec_span["attributes"]["gen_ai.request.model"] = result.model_name or run.model_name or "default"
+                    exec_span["attributes"]["gen_ai.usage.input_tokens"] = result.prompt_tokens or 0
+                    exec_span["attributes"]["gen_ai.usage.output_tokens"] = result.completion_tokens or 0
+                    exec_span["attributes"]["gen_ai.cost.estimated_usd"] = (
+                        round(float(result.cost_usd), 6)
+                        if getattr(result, "cost_usd", None) is not None
+                        else estimate_cost_usd(
+                            run.adapter_name,
+                            result.model_name or run.model_name,
+                            result.prompt_tokens,
+                            result.completion_tokens,
+                        )
+                    )
+                root_span["attributes"]["gen_ai.request.model"] = result.model_name or run.model_name or "default"
+                root_span["attributes"]["gen_ai.usage.input_tokens"] = result.prompt_tokens or 0
+                root_span["attributes"]["gen_ai.usage.output_tokens"] = result.completion_tokens or 0
 
             if run.execution_mode == ExecutionMode.READ_ONLY and pre_git_status is not None:
                 try:
@@ -431,12 +661,31 @@ class RunService:
                         check=False,
                     )
                     if post_proc.returncode == 0 and post_proc.stdout != pre_git_status:
+                        dirty_out = post_proc.stdout[:1000]
+                        # Roll back unauthorized modifications in READ_ONLY mode
+                        try:
+                            import shutil
+                            wt_dir = Path(run.working_directory).resolve()
+                            run_git(wt_dir, ["checkout", "--", "."])
+                            pre_lines = set(pre_git_status.splitlines())
+                            for sline in post_proc.stdout.splitlines():
+                                if sline not in pre_lines and sline.startswith("?? "):
+                                    rel_untracked = sline[3:].strip().strip('"')
+                                    target_p = (wt_dir / rel_untracked).resolve()
+                                    if target_p.is_relative_to(wt_dir) and target_p.exists():
+                                        if target_p.is_dir():
+                                            shutil.rmtree(target_p, ignore_errors=True)
+                                        else:
+                                            target_p.unlink(missing_ok=True)
+                        except Exception:
+                            pass
                         self.record_trace(
                             run.id,
                             TraceEventType.GUARDRAIL,
                             {
                                 "violation": "Read-only run modified repository files unexpectedly.",
-                                "dirty_status": post_proc.stdout[:1000],
+                                "rolled_back": True,
+                                "dirty_status": dirty_out,
                             },
                         )
                         raise SecurityViolationError(
@@ -448,6 +697,12 @@ class RunService:
             duration_ms = max(0, (time.perf_counter_ns() - start_ns) // 1_000_000)
 
             with immediate_transaction(self._conn):
+                existing_proposals = self._approvals.list_approvals(run.project_id)
+                has_run_plan = any(
+                    a.run_id == run.id and str(a.proposal_type) == str(ProposalType.PROPOSE_PLAN)
+                    for a in existing_proposals
+                )
+
                 for msg in result.assistant_messages:
                     self.record_trace(run.id, TraceEventType.ASSISTANT_TEXT, {"text": msg})
 
@@ -455,6 +710,8 @@ class RunService:
                     self.record_trace(run.id, TraceEventType.QUESTION, {"question": question})
 
                 for proposal in result.proposals:
+                    if str(proposal.proposal_type) == str(ProposalType.PROPOSE_PLAN) and has_run_plan:
+                        continue
                     approval = self._approvals.propose(
                         project_id=run.project_id,
                         work_item_id=run.work_item_id,
@@ -462,6 +719,8 @@ class RunService:
                         proposal_type=proposal.proposal_type,
                         payload=proposal.payload,
                     )
+                    if str(proposal.proposal_type) == str(ProposalType.PROPOSE_PLAN):
+                        has_run_plan = True
                     self.record_trace(
                         run.id,
                         TraceEventType.PROPOSAL,
@@ -470,6 +729,35 @@ class RunService:
                             "proposal_type": str(proposal.proposal_type),
                         },
                     )
+
+                # Fallback for PLAN workflow: if neither MCP nor adapter parsed a propose_plan, extract markdown steps
+                if str(run.workflow_type) == str(WorkflowType.PLAN) and not has_run_plan:
+                    from app.agents.hermes import _extract_markdown_plan_steps
+                    combined_out = "\n".join(result.assistant_messages) or result.summary_text or ""
+                    md_title, md_steps = _extract_markdown_plan_steps(combined_out)
+                    if md_steps:
+                        try:
+                            approval = self._approvals.propose(
+                                project_id=run.project_id,
+                                work_item_id=run.work_item_id,
+                                run_id=run.id,
+                                proposal_type=ProposalType.PROPOSE_PLAN,
+                                payload={
+                                    "title": md_title,
+                                    "description": "Extracted from agent plan output",
+                                    "steps": md_steps,
+                                },
+                            )
+                            self.record_trace(
+                                run.id,
+                                TraceEventType.PROPOSAL,
+                                {
+                                    "approval_id": approval.id,
+                                    "proposal_type": str(ProposalType.PROPOSE_PLAN),
+                                },
+                            )
+                        except Exception:
+                            pass
 
                 mcp_question_rows = self._conn.execute(
                     "SELECT payload_json FROM trace_events WHERE run_id = ? AND event_type = ? ORDER BY seq ASC",
@@ -486,6 +774,8 @@ class RunService:
                         except Exception:
                             all_questions.append("Clarification requested via MCP")
 
+                text_apply_note = ""
+                failure_message: str | None = None
                 if all_questions:
                     final_status = RunStatus.PAUSED_ON_USER
                     if run.session_id is not None:
@@ -515,43 +805,148 @@ class RunService:
                                 session.status,
                                 native_session_id=result.native_session_id,
                             )
-                    # Auto-complete task if this run was executing a specific task
-                    import re
-                    task_match = re.search(r"Execute Task #(\d+):", run.prompt_text or "")
-                    if task_match:
+                    # Auto-complete task ONLY if this WORKSPACE_WRITE run was executing a specific task
+                    resolved_task_id = task_id_for_run(run)
+
+                    # Local models often PRINT write/edit tool calls instead of running them: apply those
+                    # deterministically (path-jailed to the worktree) before the no-change check.
+                    if (
+                        run.execution_mode == ExecutionMode.WORKSPACE_WRITE
+                        and run.working_directory
+                        and not is_resume_run
+                        and text_tool_calls_enabled(self._settings, run.adapter_name)
+                    ):
+                        text_apply_note = self._apply_text_tool_calls(run, result)
+
+                    # A step / implement write run that changed nothing is a failure, not a success.
+                    if (
+                        pre_snap is not None
+                        and run.execution_mode == ExecutionMode.WORKSPACE_WRITE
+                        and (resolved_task_id is not None or IMPLEMENT_MARKER in (run.prompt_text or ""))
+                    ):
+                        post_snap = worktree_snapshot(run.working_directory)
+                        if post_snap is not None and post_snap == pre_snap:
+                            if resolved_task_id is not None:
+                                siblings = TaskService(self._conn).list_tasks(
+                                    run.project_id, work_item_id=run.work_item_id
+                                )
+                                siblings = sorted(siblings, key=lambda t: t.id)
+                                failure_message = (
+                                    f"Agent made no changes for step "
+                                    f"{step_number(siblings, resolved_task_id)}."
+                                )
+                            else:
+                                failure_message = "Agent made no changes."
+                            out_text = "\n".join(result.assistant_messages) + "\n" + (result.summary_text or "")
+                            if detect_text_tool_calls(out_text):
+                                failure_message += " " + TOOL_CALL_HINT
+                            final_status = RunStatus.FAILED
+                            self.record_trace(run.id, TraceEventType.ERROR, {"error": failure_message})
+                            if resolved_task_id is not None:
+                                try:
+                                    TaskService(self._conn).update_task_status(
+                                        resolved_task_id, TaskStatus.OPEN
+                                    )
+                                except Exception:
+                                    pass
+
+                    if failure_message is not None:
+                        pass
+                    elif (
+                        resolved_task_id is not None
+                        and run.execution_mode == ExecutionMode.WORKSPACE_WRITE
+                    ):
                         try:
-                            tid = int(task_match.group(1))
                             task_svc = TaskService(self._conn)
-                            task_svc.update_task_status(tid, TaskStatus.DONE)
+                            task_svc.update_task_status(resolved_task_id, TaskStatus.DONE)
                             if run.work_item_id:
                                 wi_obj = WorkItemService(self._conn).get_work_item(run.work_item_id)
                                 if wi_obj.worktree_path and Path(wi_obj.worktree_path).exists():
                                     wt_p = Path(wi_obj.worktree_path)
                                     st_res = run_git(wt_p, ["status", "--porcelain"])
                                     if st_res.returncode == 0 and st_res.stdout.strip():
-                                        run_git(wt_p, ["add", "-A"])
-                                        t_item = task_svc.get_task(tid)
-                                        t_name = t_item.title if t_item else f"Step #{tid}"
-                                        run_git(wt_p, ["commit", "-m", f"Task #{tid}: {t_name}"])
+                                        stage_changes_excluding_junk(wt_p)
+                                        t_item = task_svc.get_task(resolved_task_id)
+                                        t_name = t_item.title if t_item else f"Step #{resolved_task_id}"
+                                        commit_res = run_git(
+                                            wt_p, ["commit", "-m", f"Task #{resolved_task_id}: {t_name}"]
+                                        )
+                                        # Verify the committed step (tests + destructive-change guard). The commit
+                                        # is kept so it can be inspected or reverted; the task is reopened.
+                                        if (
+                                            commit_res.returncode == 0
+                                            and self._settings is not None
+                                            and VERIFY_MARKER in (run.prompt_text or "")
+                                        ):
+                                            from app.services.step_chain import StepChainService
+
+                                            chain_svc = StepChainService(self._conn, self._settings)
+                                            verify_msg = chain_svc.verify_step(
+                                                run.work_item_id, resolved_task_id
+                                            )
+                                            if chain_svc.setup_warning:
+                                                safe_warn, _ = redact_secrets(chain_svc.setup_warning)
+                                                self.record_trace(
+                                                    run.id,
+                                                    TraceEventType.GUARDRAIL,
+                                                    {"event": "tests_skipped", "warning": safe_warn},
+                                                )
+                                            if verify_msg:
+                                                verify_msg, _ = redact_secrets(verify_msg)
+                                                task_svc.update_task_status(resolved_task_id, TaskStatus.OPEN)
+                                                failure_message = verify_msg
+                                                final_status = RunStatus.FAILED
+                                                self.record_trace(
+                                                    run.id, TraceEventType.ERROR, {"error": verify_msg}
+                                                )
                         except Exception:
                             pass
-                    elif run.work_item_id:
+                    elif (
+                        run.work_item_id
+                        and run.execution_mode == ExecutionMode.WORKSPACE_WRITE
+                    ):
                         try:
-                            task_svc = TaskService(self._conn)
-                            for t in task_svc.list_tasks(run.project_id, work_item_id=run.work_item_id):
-                                if str(t.status) != "DONE":
-                                    task_svc.update_task_status(t.id, TaskStatus.DONE)
                             wi_obj = WorkItemService(self._conn).get_work_item(run.work_item_id)
                             if wi_obj.worktree_path and Path(wi_obj.worktree_path).exists():
                                 wt_p = Path(wi_obj.worktree_path)
                                 st_res = run_git(wt_p, ["status", "--porcelain"])
                                 if st_res.returncode == 0 and st_res.stdout.strip():
-                                    run_git(wt_p, ["add", "-A"])
+                                    stage_changes_excluding_junk(wt_p)
                                     run_git(wt_p, ["commit", "-m", f"Step: {run.prompt_text[:60] if run.prompt_text else 'Update'}"])
                         except Exception:
                             pass
 
-                safe_summary, _ = redact_secrets(result.summary_text)
+                if text_apply_note:
+                    result_summary = (result.summary_text + "\n" if result.summary_text else "") + text_apply_note
+                else:
+                    result_summary = result.summary_text
+                safe_summary, _ = redact_secrets(result_summary)
+                target_sess_id = run.session_id
+                if target_sess_id is None and run.work_item_id is not None:
+                    sess_row = self._conn.execute(
+                        "SELECT id FROM agent_sessions WHERE project_id = ? AND work_item_id = ? ORDER BY id DESC LIMIT 1",
+                        (run.project_id, run.work_item_id),
+                    ).fetchone()
+                    if sess_row is not None:
+                        target_sess_id = int(sess_row["id"])
+                    else:
+                        new_sess = self._sessions.create(
+                            project_id=run.project_id,
+                            work_item_id=run.work_item_id,
+                            session_kind=(
+                                SessionKind.CODING
+                                if run.execution_mode == ExecutionMode.WORKSPACE_WRITE
+                                else SessionKind.RESEARCH
+                            ),
+                            adapter_name=run.adapter_name,
+                            working_directory=run.working_directory or "",
+                        )
+                        target_sess_id = new_sess.id
+                if target_sess_id is not None:
+                    self._append_session_rolling_summary(
+                        target_sess_id,
+                        f"[Run #{run.id} {run.workflow_type}] {safe_summary[:240]}",
+                    )
                 completed = self._repo.finalize(
                     run.id,
                     status=final_status,
@@ -560,6 +955,7 @@ class RunService:
                     prompt_tokens=result.prompt_tokens,
                     completion_tokens=result.completion_tokens,
                     duration_ms=duration_ms,
+                    error_message=failure_message,
                 )
                 assert completed is not None
                 GLOBAL_RUN_BROADCASTER.broadcast(
@@ -572,26 +968,30 @@ class RunService:
             traceback.print_exc()
             duration_ms = max(0, (time.perf_counter_ns() - start_ns) // 1_000_000)
             err_msg, _ = redact_secrets(str(exc))
-            if isinstance(exc, SecurityViolationError):
-                self.record_trace(
-                    run.id,
-                    TraceEventType.GUARDRAIL,
-                    {"blocked": err_msg},
-                )
-            self.record_trace(run.id, TraceEventType.ERROR, {"error": err_msg})
-            # Reset running tasks back to OPEN on failure
-            import re
-            task_match = re.search(r"Execute Task #(\d+):", run.prompt_text or "")
-            if task_match:
+            try:
+                if isinstance(exc, SecurityViolationError):
+                    self.record_trace(
+                        run.id,
+                        TraceEventType.GUARDRAIL,
+                        {"blocked": err_msg},
+                    )
+                self.record_trace(run.id, TraceEventType.ERROR, {"error": err_msg})
+            except Exception:
+                pass
+            # Reset running task back to OPEN on failure
+            resolved_fail_tid = run.task_id
+            if resolved_fail_tid is None and run.prompt_text:
+                import re
+                task_match = re.search(r"Execute Task #(\d+):", run.prompt_text)
+                if task_match:
+                    resolved_fail_tid = int(task_match.group(1))
+            if resolved_fail_tid is not None:
                 try:
-                    tid = int(task_match.group(1))
-                    from app.services.tasks import TaskService
-                    TaskService(self._conn).update_task_status(tid, TaskStatus.OPEN)
+                    TaskService(self._conn).update_task_status(resolved_fail_tid, TaskStatus.OPEN)
                 except Exception:
                     pass
             elif run.work_item_id:
                 try:
-                    from app.services.tasks import TaskService
                     for t in TaskService(self._conn).list_tasks(run.project_id, work_item_id=run.work_item_id, status=TaskStatus.IN_PROGRESS):
                         TaskService(self._conn).update_task_status(t.id, TaskStatus.OPEN)
                 except Exception:
@@ -654,27 +1054,95 @@ class RunService:
                         SessionStatus.ACTIVE,
                     )
 
+            from app.services.step_chain import CHAIN_MARKER, VERIFY_MARKER, task_id_for_run
+
+            resume_prompt = f"User answer: {safe_answer}"
+            if CHAIN_MARKER in (run.prompt_text or ""):
+                resume_prompt += f"\n{CHAIN_MARKER}"
+            if VERIFY_MARKER in (run.prompt_text or ""):
+                resume_prompt += f"\n{VERIFY_MARKER}"
             resumed_run = self._repo.create(
                 project_id=run.project_id,
                 work_item_id=run.work_item_id,
+                task_id=task_id_for_run(run),
                 session_id=run.session_id,
                 workflow_type=WorkflowType.CONTINUE,
                 execution_mode=run.execution_mode,
                 adapter_name=run.adapter_name,
                 model_name=run.model_name,
                 working_directory=run.working_directory,
-                prompt_text=f"User answer: {safe_answer}",
+                prompt_text=resume_prompt,
                 status=RunStatus.RUNNING if adapter is not None else RunStatus.QUEUED,
+            )
+            # The question is answered: close the paused run so it no longer counts as active
+            # (it would otherwise block merge/delete and keep the item looking blocked).
+            self._repo.finalize(
+                run.id,
+                status=RunStatus.COMPLETED,
+                summary_text=(run.summary_text or "")
+                + "\n" + f"[Answered by human; resumed as Run #{resumed_run.id}]",
             )
 
         if adapter is not None:
             return self.execute_with_adapter(resumed_run.id, adapter)
         return resumed_run
 
+    def close_answered_paused_runs(self) -> list[int]:
+        """Repair runs left PAUSED_ON_USER although a later run already resumed the same session.
+
+        Older versions created the resumed run without closing the paused one. Runs are only closed
+        when a newer run exists for the same session (or work item and task), so a question that is
+        still waiting for an answer is never touched.
+        """
+        rows = self._conn.execute(
+            """
+            SELECT p.id, (
+                SELECT MIN(r.id) FROM runs r
+                WHERE r.id > p.id
+                  AND (
+                    (p.session_id IS NOT NULL AND r.session_id = p.session_id)
+                    OR (p.session_id IS NULL AND p.work_item_id IS NOT NULL
+                        AND r.work_item_id = p.work_item_id
+                        AND COALESCE(r.task_id, -1) = COALESCE(p.task_id, -1))
+                  )
+            ) AS next_id
+            FROM runs p
+            WHERE p.status = 'PAUSED_ON_USER'
+            """
+        ).fetchall()
+        closed: list[int] = []
+        for row in rows:
+            run_id, next_id = int(row[0]), row[1]
+            if next_id is None:
+                continue
+            with immediate_transaction(self._conn):
+                current = self._repo.get_by_id(run_id)
+                if current is None or current.status != RunStatus.PAUSED_ON_USER:
+                    continue
+                self._repo.finalize(
+                    run_id,
+                    status=RunStatus.COMPLETED,
+                    summary_text=(current.summary_text or "")
+                    + "\n" + f"[Answered by human; resumed as Run #{int(next_id)}]",
+                )
+            closed.append(run_id)
+        return closed
+
     def cancel_run(self, run_id: int) -> Run:
+        from app.services.process_registry import GLOBAL_PROCESS_REGISTRY
+
         run = self.get_run(run_id)
         if run.status in (RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED):
             raise ConflictError(f"Run {run_id} is already in terminal state {run.status}.")
+        terminated = GLOBAL_PROCESS_REGISTRY.terminate(run_id)
+        try:
+            self.record_trace(
+                run.id,
+                TraceEventType.GUARDRAIL,
+                {"event": "user_cancelled", "process_terminated": terminated},
+            )
+        except Exception:
+            pass
         cancelled = self._repo.finalize(run.id, status=RunStatus.CANCELLED)
         assert cancelled is not None
         GLOBAL_RUN_BROADCASTER.broadcast(
@@ -683,26 +1151,40 @@ class RunService:
         )
         return cancelled
 
-    def recover_stale_runs(self) -> list[Run]:
+    def recover_stale_runs(self, *, stale_after_seconds: int = 0) -> list[Run]:
         """Detect stale RUNNING runs from interrupted processes, log guardrail, and mark FAILED."""
+        from datetime import datetime, timezone
+
         recovered: list[Run] = []
+        now_dt = datetime.now(timezone.utc)
         with immediate_transaction(self._conn):
             rows = self._conn.execute(
-                "SELECT id FROM runs WHERE status = 'RUNNING'"
+                "SELECT id, heartbeat_at FROM runs WHERE status = 'RUNNING'"
             ).fetchall()
             for r in rows:
                 run_id = int(r["id"])
+                hb = r["heartbeat_at"]
+                if stale_after_seconds > 0 and hb:
+                    try:
+                        hb_dt = datetime.fromisoformat(str(hb))
+                        if (now_dt - hb_dt).total_seconds() < stale_after_seconds:
+                            continue
+                    except Exception:
+                        pass
                 msg = "Interrupted by server restart: run marked as FAILED during startup recovery."
-                self.record_trace(
-                    run_id,
-                    TraceEventType.GUARDRAIL,
-                    {"event": "restart_recovery", "detail": msg},
-                )
-                self.record_trace(
-                    run_id,
-                    TraceEventType.ERROR,
-                    {"error": msg},
-                )
+                try:
+                    self.record_trace(
+                        run_id,
+                        TraceEventType.GUARDRAIL,
+                        {"event": "restart_recovery", "detail": msg},
+                    )
+                    self.record_trace(
+                        run_id,
+                        TraceEventType.ERROR,
+                        {"error": msg},
+                    )
+                except Exception:
+                    pass
                 finalized = self._repo.finalize(
                     run_id,
                     status=RunStatus.FAILED,
@@ -728,3 +1210,47 @@ class RunService:
     def list_traces(self, run_id: int) -> list[TraceEvent]:
         self.get_run(run_id)
         return self._repo.list_trace_events(run_id)
+
+    def issue_run_token(self, run_id: int) -> str:
+        """Generate a per-run capability token and persist its SHA-256 hash on the run row."""
+        import hashlib
+        import secrets
+
+        self.get_run(run_id)
+        raw_token = secrets.token_urlsafe(24)
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        with immediate_transaction(self._conn):
+            self._conn.execute(
+                "UPDATE runs SET run_token_hash = ? WHERE id = ?",
+                (token_hash, run_id),
+            )
+        return raw_token
+
+    def _append_session_rolling_summary(self, session_id: int, entry_line: str) -> None:
+        """Maintain a bounded rolling compaction summary on agent_sessions."""
+        try:
+            row = self._conn.execute(
+                "SELECT rolling_summary FROM agent_sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return
+            prev = str(row["rolling_summary"] or "").strip()
+            clean_entry = " ".join(entry_line.strip().splitlines())
+            combined = f"{prev}\n{clean_entry}".strip() if prev else clean_entry
+            from app.services.context_packer import dedupe_summary_lines
+
+            combined = dedupe_summary_lines(combined)
+            if len(combined) > 2000:
+                lines = combined.splitlines()
+                while len("\n".join(lines)) > 2000 and len(lines) > 1:
+                    lines.pop(0)
+                combined = "\n".join(lines)[-2000:]
+            from app.models import utc_now_iso
+
+            self._conn.execute(
+                "UPDATE agent_sessions SET rolling_summary = ?, updated_at = ? WHERE id = ?",
+                (combined, utc_now_iso(), session_id),
+            )
+        except Exception:
+            pass

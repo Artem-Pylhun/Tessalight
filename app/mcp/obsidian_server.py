@@ -184,6 +184,48 @@ def create_obsidian_server(vault_root: Path | None) -> JSONRPCServer:
         handler=_handle_read_project_context,
     )
 
+    def _read_first_matching_note(stem_keyword: str) -> dict[str, Any]:
+        _, active_reader = _require_vault()
+        notes = _handle_list_notes({})
+        for n in notes:
+            if stem_keyword in n["title"].lower() or stem_keyword in n["rel_path"].lower():
+                return asdict(active_reader.read_note(n["rel_path"], category=stem_keyword))
+        return {"title": stem_keyword.title(), "content": "", "available": False}
+
+    server.register_resource(
+        uri="obsidian://project/overview",
+        name="Project Overview Note",
+        description="Read-only project Overview Markdown note from the Obsidian vault.",
+        handler=lambda _uri: _read_first_matching_note("overview"),
+    )
+
+    server.register_resource(
+        uri="obsidian://project/decisions",
+        name="Project Architecture Decisions",
+        description="Read-only project Decisions Markdown note from the Obsidian vault.",
+        handler=lambda _uri: _read_first_matching_note("decision"),
+    )
+
+    server.register_resource(
+        uri="obsidian://project/handoff/latest",
+        name="Latest Project Handoff Note",
+        description="Most recent session handoff note from the Obsidian vault.",
+        handler=lambda _uri: _read_first_matching_note("handoff"),
+    )
+
+    def _handle_note_template_resource(_uri: str, rel_path: str) -> dict[str, Any]:
+        _, active_reader = _require_vault()
+        clean_rel = validate_relative_markdown_path(rel_path)
+        return asdict(active_reader.read_note(clean_rel))
+
+    server.register_resource_template(
+        uri_template="obsidian://note/{rel_path}",
+        prefix="obsidian://note/",
+        name="Obsidian Vault Markdown Note",
+        description="Read any path-jailed Markdown note inside the Obsidian vault by relative path.",
+        handler=_handle_note_template_resource,
+    )
+
     return server
 
 

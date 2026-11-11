@@ -50,3 +50,9 @@ class ProjectTopology:
     summary_description: str = ""
     readme_summary: str = ""
     features: tuple[str, ...] = field(default_factory=tuple)
+    file_count: int = 0
+    top_level: tuple[str, ...] = field(default_factory=tuple)
+    tooling: tuple[str, ...] = field(default_factory=tuple)
+    tests_detected: bool = False
+    todo_count: int = 0
+    fixme_count: int = 0

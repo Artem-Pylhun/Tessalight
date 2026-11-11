@@ -1,0 +1,202 @@
+{# Work-item flow strip: status stepper + ONE primary next action + inline pending approvals.
+   Expects: wi, approvals, wi_runs (dashboard context). #}
+{% set _steps = [('BACKLOG', 'Backlog'), ('PLANNING', 'Planning'), ('READY', 'Ready'), ('IN_PROGRESS', 'In progress'), ('READY_FOR_REVIEW', 'Review'), ('DONE', 'Done')] %}
+{% set _st = wi.status | string %}
+{% set _cur_key = 'IN_PROGRESS' if _st == 'BLOCKED_ON_USER' else _st %}
+{% set _cur_idx = namespace(v=-1) %}
+{% for k, label in _steps %}{% if k == _cur_key %}{% set _cur_idx.v = loop.index0 %}{% endif %}{% endfor %}
+{% set _back = '/?view=workstation&wi=' ~ wi.id %}
+{% set _pending = approvals | selectattr('work_item_id', 'equalto', wi.id) | selectattr('status', 'equalto', 'PENDING') | list %}
+{# Documentation notes of a work item in review/done are shown (and approved) in the documentation block below. #}
+{% if wi.status | string in ('READY_FOR_REVIEW', 'DONE') %}{% set _pending = _pending | rejectattr('proposal_type', 'in', ['write_obsidian_note', 'append_obsidian_note']) | list %}{% endif %}
+<div class="wf-flow" data-wi="{{ wi.id }}" data-status="{{ _st }}">
+  <ol class="wf-stepper{% if _st == 'ABANDONED' %} abandoned{% endif %}" aria-label="Work item progress">
+    {% for k, label in _steps %}
+    <li class="wf-step {% if _st == 'ABANDONED' %}off{% elif loop.index0 < _cur_idx.v %}done{% elif loop.index0 == _cur_idx.v %}current{% else %}todo{% endif %}"{% if loop.index0 == _cur_idx.v %} aria-current="step"{% endif %}>
+      <span class="wf-dot">{% if loop.index0 < _cur_idx.v and _st != 'ABANDONED' %}&#10003;{% else %}{{ loop.index }}{% endif %}</span>
+      <span class="wf-label">{{ label }}{% if k == 'IN_PROGRESS' and _st == 'BLOCKED_ON_USER' %} <b class="wf-flag" title="The agent is waiting for your answer">&#9873; needs you</b>{% endif %}</span>
+    </li>
+    {% endfor %}
+    {% if _st == 'ABANDONED' %}<li class="wf-step off current"><span class="wf-label">Abandoned</span></li>{% endif %}
+  </ol>
+
+  {% for ap in _pending %}
+  <div class="wf-approval" data-approval="{{ ap.id }}">
+    <div class="wf-approval-copy">
+      <span class="wf-chip amber">Needs your decision</span>
+      <strong>{{ ap.payload.title or ap.payload.rel_path or (ap.proposal_type | string | replace('_', ' ')) }}</strong>
+      {% if ap.proposal_type == 'propose_plan' and ap.payload.steps %}<small>{{ ap.payload.steps | length }}-step plan</small>{% endif %}
+    </div>
+    <div class="wf-actions">
+      <form method="post" action="/approvals/{{ ap.id }}/reject" class="inline-action-form">
+        <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: approval rejected" />
+        <button type="submit" class="wf-btn ghost">Reject</button>
+      </form>
+      <form method="post" action="/approvals/{{ ap.id }}/approve" class="inline-action-form">
+        <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: approved" />
+        <button type="submit" class="wf-btn primary">Approve</button>
+      </form>
+    </div>
+    <details class="wf-approval-details"{% if ap.proposal_type == 'propose_plan' %} open{% endif %}>
+      <summary>{% if ap.proposal_type == 'propose_plan' %}Show the plan{% else %}Show details{% endif %}</summary>
+      {% include "partials/proposal_readable.html" %}
+    </details>
+  </div>
+  {% endfor %}
+
+{# The step checklist is ONE partial. Inside a collapsible card (wf_in_card) it lives in the expanded body and the
+   collapsed card shows a one-line summary instead; stage panels render it inline. #}
+{% set _sv = wi_steps.get(wi.id) if wi_steps is defined and wi_steps else none %}
+{% if _sv and _st in ('IN_PROGRESS', 'BLOCKED_ON_USER', 'READY_FOR_REVIEW') %}
+  {% if wf_in_card is defined and wf_in_card %}
+  <div class="wf-progress-line" data-progress-for="{{ wi.id }}">
+    {% set _rv = pr_reviews.get(wi.id) if pr_reviews is defined and pr_reviews else none %}
+    {% set _tr = _rv.last_test_result if _rv else none %}
+    <strong>{{ _sv.summary }}{% if _sv.test_command is defined %} &middot; tests: {% if _tr and _tr.status == 'setup_error' %}could not run{% elif _tr %}{{ 'passed' if _tr.passed else 'failed' }}{% else %}not run{% endif %}{% if _sv.test_command %} (<code>{{ _sv.test_command }}</code>, {{ _sv.test_source }}){% endif %}{% endif %}</strong>
+    <span class="wf-steps-bar" aria-hidden="true"><i style="width: {{ (100 * _sv.done / _sv.total) | round | int }}%"></i></span>
+  </div>
+  {% else %}
+  {% include "partials/work_item_steps.html" %}
+  {% endif %}
+{% endif %}
+
+  <div class="wf-next" data-next="{{ _st }}">
+    {% if _st == 'BACKLOG' %}
+      <span class="wf-hint">Next: have the agent draft a plan (read-only).</span>
+      <form method="post" action="/work-items/{{ wi.id }}/propose-plan" class="inline-action-form">
+        <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }} &rarr; Planning" />
+        <button type="submit" class="wf-btn primary" data-action="plan">Plan</button>
+      </form>
+    {% elif _st == 'PLANNING' %}
+      {% if _pending %}
+        <span class="wf-hint">Next: review the plan above, then approve it.</span>
+      {% else %}
+        <span class="wf-hint">Planning run in progress. No plan awaiting approval yet.</span>
+        <form method="post" action="/work-items/{{ wi.id }}/propose-plan" class="inline-action-form">
+          <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: re-plan requested" />
+          <button type="submit" class="wf-btn" data-action="replan">Re-plan</button>
+        </form>
+      {% endif %}
+    {% elif _st == 'READY' %}
+      <span class="wf-hint">Plan approved. Next: implement it in an isolated worktree.</span>
+      <form method="post" action="/work-items/{{ wi.id }}/implement-plan" class="inline-action-form">
+        <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }} &rarr; In progress" />
+        <button type="submit" class="wf-btn primary" data-action="implement">Implement</button>
+      </form>
+    {% elif _st == 'IN_PROGRESS' %}
+      {% set _all_done = _sv and _sv.done == _sv.total %}
+      {% if _sv and _sv.running %}
+        <span class="wf-hint" data-hint="running">Step {{ _sv.running.index }} of {{ _sv.total }} {{ 'running' if _sv.running.state == 'running' else 'queued' }}&hellip;</span>
+      {% elif _sv and _sv.failed %}
+        <span class="wf-hint" data-hint="failed">Step {{ _sv.failed.index }} failed{% if _sv.failed.run_error %}: {{ (_sv.failed.run_error.splitlines() | join(' '))[:220] }}{% else %}.{% endif %}{% if _sv.failed.warning %} {{ _sv.failed.warning }}.{% endif %} {% if _sv.failed.revertable %}Inspect it, then Revert or Retry the step{% else %}Retry it{% endif %}, or Re-plan.</span>
+      {% elif _all_done and _sv.tests_failed %}
+        <span class="wf-hint" data-hint="tests-failed">All steps done but tests failed. Run tests / Reflect &amp; replan.</span>
+      {% elif _all_done and _sv.tests_setup_error %}
+        <span class="wf-hint" data-hint="tests-setup-error">All steps done, but the test command couldn't run, so tests were skipped. Fix the test command, then Run tests.</span>
+      {% elif _all_done %}
+        <span class="wf-hint" data-hint="all-done">All {{ _sv.total }} steps done. Verify, then hand over for review.</span>
+      {% elif _sv %}
+        <span class="wf-hint" data-hint="continue">{{ _sv.done }} of {{ _sv.total }} steps done. Continue implementing.</span>
+      {% else %}
+        <span class="wf-hint">Next: verify, then hand over for review.</span>
+      {% endif %}
+      {% if _sv and _sv.test_warning %}<span class="wf-hint wf-testwarn" data-hint="tests-skipped">&#9888; {{ _sv.test_warning }}</span>{% endif %}
+      {% if not (wf_in_card is defined and wf_in_card) %}{% include "partials/work_item_test_cmd.html" %}{% endif %}
+      <div class="wf-actions">
+        {% if _sv and not _sv.running and not _sv.failed and not _all_done %}
+        <form method="post" action="/work-items/{{ wi.id }}/implement-plan" class="inline-action-form">
+          <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: continuing with the next step" />
+          <button type="submit" class="wf-btn primary" data-action="continue">Continue</button>
+        </form>
+        {% endif %}
+        {% if _sv and _sv.failed and not _sv.running %}
+        <form method="post" action="/work-items/{{ wi.id }}/tasks/{{ _sv.failed.task.id }}/run" class="inline-action-form">
+          <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: step {{ _sv.failed.index }} retry" />
+          <button type="submit" class="wf-btn primary" data-action="retry-failed">Retry step {{ _sv.failed.index }}</button>
+        </form>
+        {% if _sv.failed.revertable %}
+        <form method="post" action="/work-items/{{ wi.id }}/tasks/{{ _sv.failed.task.id }}/revert" class="inline-action-form">
+          <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: step {{ _sv.failed.index }} reverted" />
+          <button type="submit" class="wf-btn" data-action="revert-failed" title="Undo this step with git revert (worktree only, nothing is deleted)">Revert step {{ _sv.failed.index }}</button>
+        </form>
+        {% endif %}
+        {% endif %}
+        {% if _sv and _sv.revertable and not _sv.running %}
+        <form method="post" action="/work-items/{{ wi.id }}/revert-all-steps" class="inline-action-form">
+          <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: steps reverted" />
+          <button type="submit" class="wf-btn ghost" data-action="revert-all" data-confirm-click="Click again to confirm" title="Revert every step commit, newest first (git revert in the worktree; stops at the first conflict)">Revert all steps</button>
+        </form>
+        {% endif %}
+        {% if _sv and (_sv.failed or (_all_done and _sv.tests_failed)) %}
+        <form method="post" action="/work-items/{{ wi.id }}/reflect" class="inline-action-form">
+          <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: reflecting on the failure" />
+          <button type="submit" class="wf-btn" data-action="reflect">Reflect &amp; replan</button>
+        </form>
+        {% endif %}
+        <form method="post" action="/work-items/{{ wi.id }}/run-tests" class="inline-action-form">
+          <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: tests finished" />
+          <button type="submit" class="wf-btn" data-action="run-tests">Run tests</button>
+        </form>
+        <form method="post" action="/work-items/{{ wi.id }}/transition" class="inline-action-form">
+          <input type="hidden" name="to_status" value="READY_FOR_REVIEW" /><input type="hidden" name="actor" value="human" /><input type="hidden" name="flexible" value="true" />
+          <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }} &rarr; Review" />
+          <button type="submit" class="wf-btn{% if not _sv or _all_done %} primary{% endif %}" data-action="to-review">Move to review</button>
+        </form>
+        <form method="post" action="/work-items/{{ wi.id }}/reset-session" class="inline-action-form" onsubmit="return confirm('Reset agent session and tasks for #{{ wi.id }}? This ends the active session and reopens tasks to start fresh.');">
+          <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: session reset, tasks reopened" />
+          <button type="submit" class="wf-btn ghost" data-action="reset-session" title="End active coding session and reset tasks to OPEN">&#8634; Reset session</button>
+        </form>
+      </div>
+    {% elif _st == 'BLOCKED_ON_USER' %}
+      {% set _run = wi_runs.get(wi.id) %}
+      {% if _run and _run.status == 'PAUSED_ON_USER' %}
+        <form method="post" action="/runs/{{ _run.id }}/answer" class="wf-answer">
+          <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: answer sent, agent resuming" />
+          <label class="wf-hint" for="wf-answer-{{ wi.id }}">The agent is asking: {{ _run.summary_text or 'it needs your input.' }}</label>
+          <div class="wf-actions">
+            <input id="wf-answer-{{ wi.id }}" type="text" name="answer" required placeholder="Type your answer..." />
+            <button type="submit" class="wf-btn primary" data-action="answer">Answer &amp; resume</button>
+          </div>
+        </form>
+      {% else %}
+        <span class="wf-hint">Blocked on you, but no paused run was found. Check Agent Runs.</span>
+      {% endif %}
+    {% elif _st == 'READY_FOR_REVIEW' %}
+      <span class="wf-hint">Next: review the diff, then merge. <strong>Merge into main</strong> runs a safe <code>git merge --no-ff</code> after preflight checks (clean worktree and main, tests, no conflicts) and aborts on any failure.</span>
+      <details class="wf-manual-merge">
+        <summary class="wf-hint">Merge manually instead</summary>
+        <span class="wf-hint">From the main checkout run <code>git merge --no-ff {{ wi.branch_name or ('wi/' ~ wi.id) }}</code>, then press &ldquo;Confirm merged &rarr; Done&rdquo;.</span>
+      </details>
+      {% if _sv and _sv.test_warning %}<span class="wf-hint wf-testwarn" data-hint="tests-skipped">&#9888; Not tested: {{ _sv.test_warning }}</span>{% endif %}
+      {% if not (wf_in_card is defined and wf_in_card) %}{% include "partials/work_item_test_cmd.html" %}{% endif %}
+      {% set _mb = pr_reviews.get(wi.id).merge_blockers if (pr_reviews is defined and pr_reviews and pr_reviews.get(wi.id)) else none %}
+      {% if _mb %}<span class="wf-hint" data-hint="merge-blocked">Cannot merge yet: {{ _mb | join('; ') }}.</span>{% endif %}
+      <div class="wf-actions">
+        <button type="button" class="wf-btn" data-action="open-diff" onclick="window.openWorkItemCard && openWorkItemCard({{ wi.id }}, true, true)">Open diff</button>
+        <form method="post" action="/work-items/{{ wi.id }}/merge-into-main" class="inline-action-form">
+          <input type="hidden" name="actor" value="human" />
+          <input type="hidden" name="return_to" value="{{ _back }}" />
+          <button type="submit" class="wf-btn primary" data-action="merge-into-main" data-confirm-click="Click again to merge"{% if _mb %} disabled title="{{ _mb | join('; ') }}"{% else %} title="Runs git merge --no-ff into the main checkout after preflight checks; aborted if anything fails"{% endif %}>Merge into main</button>
+        </form>
+        <form method="post" action="/work-items/{{ wi.id }}/merge" class="inline-action-form">
+          <input type="hidden" name="actor" value="human" />
+          <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }} &rarr; Done" />
+          <button type="submit" class="wf-btn" data-action="confirm-merge" title="Use after merging the branch yourself">Confirm merged &rarr; Done</button>
+        </form>
+        <form method="post" action="/work-items/{{ wi.id }}/transition" class="inline-action-form">
+          <input type="hidden" name="to_status" value="IN_PROGRESS" /><input type="hidden" name="actor" value="human" />
+          <input type="hidden" name="reason" value="Sent back from review for more work" />
+          <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }} &larr; back to In progress" />
+          <button type="submit" class="wf-btn ghost" data-action="back-to-progress" title="Reopen the steps: run, retry or continue them, then move to review again">&larr; Back to In progress</button>
+        </form>
+      </div>
+    {% elif _st == 'DONE' %}
+      <span class="wf-hint">Done.</span>
+    {% else %}
+      <span class="wf-hint">Abandoned.</span>
+    {% endif %}
+  </div>
+  {% set docs_mode = 'summary' %}
+  {% include "partials/work_item_docs.html" %}
+  {% if not (wf_in_card is defined and wf_in_card) %}{% set docs_mode = 'list' %}{% include "partials/work_item_docs.html" %}{% endif %}
+</div>

@@ -1,0 +1,12 @@
+{# The test command in use + inline Change form. Expects wi and _sv (step view with test_command/test_source). #}
+{% if _sv and _sv.test_command is defined %}
+<span class="wf-testcmd" data-testcmd-for="{{ wi.id }}">Tests: {% if _sv.test_command %}<code>{{ _sv.test_command }}</code> ({{ _sv.test_source }}){% else %}no test command detected{% endif %}
+  <details class="wf-testcmd-edit"><summary>Change</summary>
+    <form method="post" action="/projects/{{ wi.project_id }}/test-command" class="inline-action-form">
+      <input type="hidden" name="return_to" value="/?view=workstation&amp;wi={{ wi.id }}" />
+      <input type="text" name="test_command" value="{{ _sv.test_command if _sv.test_source == 'project setting' else '' }}" placeholder="empty = auto-detect" aria-label="Project test command" />
+      <button type="submit" class="wf-btn" data-action="save-test-command">Save</button>
+    </form>
+  </details>
+</span>
+{% endif %}

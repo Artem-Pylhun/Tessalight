@@ -77,6 +77,8 @@ class WorkflowType(StrEnum):
     PLAN = "plan"
     CONTINUE = "continue"
     HANDOFF = "handoff"
+    REPLAN = "replan"
+    REVIEW = "review"
 
 
 class ExecutionMode(StrEnum):
@@ -148,6 +150,7 @@ class Project:
     is_focused: bool
     created_at: str
     updated_at: str
+    auto_approve_generated_notes: bool = False
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Project:
@@ -164,6 +167,11 @@ class Project:
             is_focused=bool(row["is_focused"]),
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
+            auto_approve_generated_notes=(
+                bool(row["auto_approve_generated_notes"])
+                if "auto_approve_generated_notes" in row.keys()
+                else False
+            ),
         )
 
 
@@ -254,9 +262,11 @@ class AgentSession:
     working_directory: str
     created_at: str
     updated_at: str
+    rolling_summary: str = ""
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> AgentSession:
+        keys = row.keys()
         return cls(
             id=int(row["id"]),
             project_id=int(row["project_id"]),
@@ -272,6 +282,7 @@ class AgentSession:
             working_directory=str(row["working_directory"]),
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
+            rolling_summary=str(row["rolling_summary"] or "") if "rolling_summary" in keys else "",
         )
 
 
@@ -296,9 +307,17 @@ class Run:
     started_at: str | None
     finished_at: str | None
     created_at: str
+    task_id: int | None = None
+    attempt: int = 1
+    max_attempts: int = 1
+    idempotency_key: str | None = None
+    lease_owner: str | None = None
+    heartbeat_at: str | None = None
+    run_token_hash: str | None = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Run:
+        keys = row.keys()
         return cls(
             id=int(row["id"]),
             project_id=int(row["project_id"]),
@@ -325,6 +344,37 @@ class Run:
             started_at=str(row["started_at"]) if row["started_at"] is not None else None,
             finished_at=str(row["finished_at"]) if row["finished_at"] is not None else None,
             created_at=str(row["created_at"]),
+            task_id=(
+                int(row["task_id"])
+                if "task_id" in keys and row["task_id"] is not None
+                else None
+            ),
+            attempt=int(row["attempt"]) if "attempt" in keys and row["attempt"] is not None else 1,
+            max_attempts=(
+                int(row["max_attempts"])
+                if "max_attempts" in keys and row["max_attempts"] is not None
+                else 1
+            ),
+            idempotency_key=(
+                str(row["idempotency_key"])
+                if "idempotency_key" in keys and row["idempotency_key"] is not None
+                else None
+            ),
+            lease_owner=(
+                str(row["lease_owner"])
+                if "lease_owner" in keys and row["lease_owner"] is not None
+                else None
+            ),
+            heartbeat_at=(
+                str(row["heartbeat_at"])
+                if "heartbeat_at" in keys and row["heartbeat_at"] is not None
+                else None
+            ),
+            run_token_hash=(
+                str(row["run_token_hash"])
+                if "run_token_hash" in keys and row["run_token_hash"] is not None
+                else None
+            ),
         )
 
 
@@ -364,9 +414,40 @@ class Task:
     source_approval_id: int | None
     created_at: str
     updated_at: str
+    files_hint: tuple[str, ...] = ()
+    acceptance_criteria: str = ""
+    depends_on: tuple[int, ...] = ()
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Task:
+        import json
+
+        keys = row.keys()
+        parsed_files: tuple[str, ...] = ()
+        if "files_hint_json" in keys and row["files_hint_json"]:
+            try:
+                parsed_files = tuple(
+                    str(x).strip()
+                    for x in json.loads(str(row["files_hint_json"]))
+                    if str(x).strip()
+                )
+            except Exception:
+                parsed_files = ()
+
+        parsed_deps: tuple[int, ...] = ()
+        if "depends_on_json" in keys and row["depends_on_json"]:
+            try:
+                parsed_deps = tuple(
+                    int(x) for x in json.loads(str(row["depends_on_json"]))
+                )
+            except Exception:
+                parsed_deps = ()
+
+        acc_crit = (
+            str(row["acceptance_criteria"] or "")
+            if "acceptance_criteria" in keys
+            else ""
+        )
         return cls(
             id=int(row["id"]),
             project_id=int(row["project_id"]),
@@ -381,6 +462,9 @@ class Task:
             ),
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
+            files_hint=parsed_files,
+            acceptance_criteria=acc_crit,
+            depends_on=parsed_deps,
         )
 
 
@@ -460,6 +544,7 @@ class PRReviewComment:
     comment_text: str
     created_at: str
     updated_at: str
+    resolved: int = 0
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> PRReviewComment:
@@ -472,6 +557,128 @@ class PRReviewComment:
             comment_text=str(row["comment_text"]),
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
+            resolved=int(row["resolved"]) if "resolved" in row.keys() else 0,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Span:
+    id: int
+    trace_id: str
+    span_id: str
+    parent_span_id: str | None
+    run_id: int
+    work_item_id: int | None
+    name: str
+    kind: str
+    status_code: str
+    start_time_unix_nano: int
+    end_time_unix_nano: int | None
+    duration_ms: int | None
+    attributes_json: str
+    created_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Span:
+        return cls(
+            id=int(row["id"]),
+            trace_id=str(row["trace_id"]),
+            span_id=str(row["span_id"]),
+            parent_span_id=str(row["parent_span_id"]) if row["parent_span_id"] is not None else None,
+            run_id=int(row["run_id"]),
+            work_item_id=int(row["work_item_id"]) if row["work_item_id"] is not None else None,
+            name=str(row["name"]),
+            kind=str(row["kind"]),
+            status_code=str(row["status_code"]),
+            start_time_unix_nano=int(row["start_time_unix_nano"]),
+            end_time_unix_nano=(
+                int(row["end_time_unix_nano"]) if row["end_time_unix_nano"] is not None else None
+            ),
+            duration_ms=int(row["duration_ms"]) if row["duration_ms"] is not None else None,
+            attributes_json=str(row["attributes_json"]),
+            created_at=str(row["created_at"]),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class EvalRun:
+    id: int
+    suite_name: str
+    case_name: str
+    adapter_name: str
+    model_name: str
+    prompt_version: str
+    passed: bool
+    plan_valid: bool
+    scope_adherent: bool
+    tool_correct: bool
+    attempts_used: int
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    duration_ms: int | None
+    trajectory_json: str
+    error_text: str | None
+    created_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> EvalRun:
+        return cls(
+            id=int(row["id"]),
+            suite_name=str(row["suite_name"]),
+            case_name=str(row["case_name"]),
+            adapter_name=str(row["adapter_name"]),
+            model_name=str(row["model_name"]),
+            prompt_version=str(row["prompt_version"]),
+            passed=bool(row["passed"]),
+            plan_valid=bool(row["plan_valid"]),
+            scope_adherent=bool(row["scope_adherent"]),
+            tool_correct=bool(row["tool_correct"]),
+            attempts_used=int(row["attempts_used"]),
+            prompt_tokens=int(row["prompt_tokens"]) if row["prompt_tokens"] is not None else None,
+            completion_tokens=(
+                int(row["completion_tokens"]) if row["completion_tokens"] is not None else None
+            ),
+            duration_ms=int(row["duration_ms"]) if row["duration_ms"] is not None else None,
+            trajectory_json=str(row["trajectory_json"]),
+            error_text=str(row["error_text"]) if row["error_text"] is not None else None,
+            created_at=str(row["created_at"]),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class HandoffPacket:
+    id: int
+    project_id: int
+    work_item_id: int | None
+    run_id: int | None
+    from_role: str
+    to_role: str
+    from_adapter: str
+    to_adapter: str
+    summary: str
+    open_questions_json: str
+    artifacts_json: str
+    source_approval_id: int | None
+    created_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> HandoffPacket:
+        return cls(
+            id=int(row["id"]),
+            project_id=int(row["project_id"]),
+            work_item_id=int(row["work_item_id"]) if row["work_item_id"] is not None else None,
+            run_id=int(row["run_id"]) if row["run_id"] is not None else None,
+            from_role=str(row["from_role"]),
+            to_role=str(row["to_role"]),
+            from_adapter=str(row["from_adapter"]),
+            to_adapter=str(row["to_adapter"]),
+            summary=str(row["summary"]),
+            open_questions_json=str(row["open_questions_json"]),
+            artifacts_json=str(row["artifacts_json"]),
+            source_approval_id=(
+                int(row["source_approval_id"]) if row["source_approval_id"] is not None else None
+            ),
+            created_at=str(row["created_at"]),
         )
 
 

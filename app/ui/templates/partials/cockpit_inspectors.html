@@ -1,0 +1,410 @@
+<!-- Tessella Context Inspectors for All 4 Cockpit Views -->
+
+<!-- Global Theme Toggle (Dark / Light) -->
+<button type="button" class="global-theme-toggle" onclick="window.toggleTessellaTheme && window.toggleTessellaTheme()" aria-label="Toggle dark and light cockpit theme" title="Toggle theme">
+  <svg aria-hidden="true" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+    <circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
+  </svg>
+</button>
+
+<!-- 1. WORKSTATION INSPECTOR -->
+<div id="inspector-workstation" class="cockpit-inspector-panel" data-view="workstation">
+  <div class="inspector-head">
+    <div>
+      <span class="eyebrow">CONTEXT INSPECTOR</span>
+      <h2>Command center</h2>
+    </div>
+    <div class="inspector-icons" style="position: relative;">
+      <button type="button" title="Archive note / work item" onclick="window.toggleArchiveDialog(event)">
+        <svg aria-hidden="true" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+      </button>
+      <button type="button" title="More Context Actions" onclick="window.toggleInspectorMoreMenu(event)" aria-haspopup="true">&bull;&bull;&bull;</button>
+
+      <!-- Inspector Context Actions Dropdown -->
+      <div id="inspector-more-dropdown" class="inspector-dropdown hidden" onclick="event.stopPropagation();">
+        <button type="button" id="export-traces-btn" data-latest-run-id="{{ runs[0].id if runs else '' }}" onclick="window.triggerExportTraces();">
+          <span class="dropdown-icon">&#128229;</span> Export OTLP Traces JSON
+        </button>
+        {% if focused_project %}
+        <button type="button" hx-get="/projects/{{ focused_project.id }}/client-report" hx-target="#client-report-panel" hx-swap="innerHTML" onclick="window.closeInspectorDropdown();">
+          <span class="dropdown-icon">&#128203;</span> Generate Client Report
+        </button>
+        {% endif %}
+        <button type="button" onclick="window.toggleTessellaTheme && window.toggleTessellaTheme(); window.closeInspectorDropdown();">
+          <span class="dropdown-icon">&#9728;</span> Toggle Dark/Light Theme
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mini Approval Gate -->
+  {% set pending_ap = (approvals | selectattr('status', 'equalto', 'PENDING') | list)[0] if (approvals | selectattr('status', 'equalto', 'PENDING') | list) else none %}
+  {% if pending_ap %}
+  <section class="mini-approval" id="mini-approval-box">
+    <header>
+      <span>
+        <svg aria-hidden="true" class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      </span>
+      <div>
+        <small>HUMAN APPROVAL REQUIRED</small>
+        <strong>{{ pending_ap.payload.title or pending_ap.payload.rel_path or pending_ap.proposal_type }}</strong>
+      </div>
+      <em>GATE #{{ pending_ap.id }}</em>
+    </header>
+
+    {% set _type_labels = {'propose_plan': 'Plan proposal', 'create_task': 'New task', 'create_work_item': 'New work item', 'write_obsidian_note': 'New vault note', 'append_obsidian_note': 'Vault note update'} %}
+    <div class="mini-security">
+      <code title="{{ pending_ap.proposal_type }}">{{ _type_labels.get(pending_ap.proposal_type | string, pending_ap.proposal_type | string | replace('_', ' ')) }}</code>{% if pending_ap.work_item_id %} <span>for work item #{{ pending_ap.work_item_id }}</span>{% endif %}
+    </div>
+
+    {% if pending_ap.payload.rel_path %}
+    <div class="mini-path">
+      <svg aria-hidden="true" class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+      <code>{{ pending_ap.payload.rel_path }}</code>
+    </div>
+    {% endif %}
+
+    {% if pending_ap.diff %}
+    <div class="mini-markdown" style="max-height: 140px; overflow-y: auto;">
+      <pre style="margin:0; font-size: var(--fs-xs); font-family: monospace; white-space: pre-wrap;">{{ pending_ap.diff }}</pre>
+    </div>
+    {% else %}
+    <div class="mini-markdown">
+      {% with ap = pending_ap %}{% include "partials/proposal_readable.html" %}{% endwith %}
+    </div>
+    {% endif %}
+
+    <footer class="mini-approval-actions">
+      <form method="post" action="/approvals/{{ pending_ap.id }}/reject" style="flex: 1; margin: 0;" data-return-dynamic data-ap="{{ pending_ap.id }}" data-wi="{{ pending_ap.work_item_id or '' }}" data-verb="rejectd">
+        <input type="hidden" name="return_to" value="/?view=workstation" /><input type="hidden" name="toast" value="" />
+        <button type="submit" class="reject-action" style="width: 100%;">
+          <svg aria-hidden="true" class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          Reject
+        </button>
+      </form>
+      <form method="post" action="/approvals/{{ pending_ap.id }}/approve" style="flex: 1; margin: 0;" data-return-dynamic data-ap="{{ pending_ap.id }}" data-wi="{{ pending_ap.work_item_id or '' }}" data-verb="approved">
+        <input type="hidden" name="return_to" value="/?view=workstation" /><input type="hidden" name="toast" value="" />
+        <button type="submit" class="emerald-action" style="width: 100%;">
+          <svg aria-hidden="true" class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+          Approve
+        </button>
+      </form>
+    </footer>
+  </section>
+  {% else %}
+  <section class="mini-approval" id="mini-approval-box">
+    <div class="empty-state" style="padding: 12px; font-size: var(--fs-base); color: var(--muted);">No pending approvals. Nothing needs your decision.</div>
+  </section>
+  {% endif %}
+
+  <!-- Live Run Panel -->
+  {% set active_run = (runs | selectattr('status', 'in', ['RUNNING', 'QUEUED']) | list | first) if (runs | selectattr('status', 'in', ['RUNNING', 'QUEUED']) | list) else none %}
+  {% set shown_run = active_run or (runs[0] if runs else none) %}
+  {% if shown_run %}
+  <section class="live-run-panel" style="margin-top: 12px;"{% if active_run %} data-stream-run-id="{{ active_run.id }}"{% endif %}>
+    <header>
+      <div>
+        {% if active_run %}<span class="live-chip"><span class="status-dot cyan pulse"></span> LIVE</span>{% else %}<span class="live-chip">LAST RUN</span>{% endif %}
+        <strong>Run #{{ shown_run.id }}</strong>
+        <code>{{ shown_run.workflow_type }}</code>
+        <em>{{ shown_run.execution_mode }}</em>
+      </div>
+      <span>{% if shown_run.duration_ms is not none %}{{ '%.2f' | format(shown_run.duration_ms / 1000) }}s &middot; {% endif %}{{ (shown_run.prompt_tokens or 0) + (shown_run.completion_tokens or 0) }} tokens &middot; {{ shown_run.status }}</span>
+    </header>
+
+    {% set _rs = shown_run.status | string %}
+    {% set _stp = namespace(label='') %}
+    {% if shown_run.task_id %}
+      {% set _tk = (tasks | selectattr('id', 'equalto', shown_run.task_id) | list | first) if tasks else none %}
+      {% set _sv = wi_steps.get(shown_run.work_item_id) if (wi_steps is defined and wi_steps and shown_run.work_item_id) else none %}
+      {% if _sv %}{% for _s in _sv.steps if _s.task.id == shown_run.task_id %}{% set _stp.label = 'Step ' ~ _s.index ~ ': ' ~ _s.task.title %}{% endfor %}{% endif %}
+      {% if not _stp.label and _tk %}{% set _stp.label = 'Task #' ~ _tk.id ~ ': ' ~ _tk.title %}{% endif %}
+    {% endif %}
+    <div class="run-status-line" data-run-status="{{ _rs }}">
+      <span class="run-status-chip {{ _rs | lower }}">{{ _rs }}</span>
+      {% if _stp.label %}<span class="run-status-step">{{ _stp.label }}</span>{% endif %}
+      {% if _rs == 'FAILED' and shown_run.error_message %}<p class="run-status-error">{{ shown_run.error_message }}</p>{% endif %}
+    </div>
+
+    <div class="agent-output">
+      <div class="agent-bar">
+        <span><i></i><i></i><i></i> AGENT OUTPUT</span>
+        <span>{% if active_run %}STREAMING <span class="status-dot cyan pulse"></span>{% else %}{{ shown_run.status }}{% endif %}</span>
+      </div>
+      <div class="agent-body live-stream-box"><span class="stream-text">{{ (shown_run.summary_text or '') | trim or ('Waiting for agent output...' if active_run else 'No output recorded for this run.') }}</span></div>
+    </div>
+    <div style="display: flex; gap: 6px; margin-top: 8px;">
+      <button type="button" class="btn-secondary" style="flex: 1; font-size: var(--fs-xs); padding: 5px 8px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; color: var(--cyan); border-color: rgba(6, 182, 212, 0.4); border-radius: 4px; cursor: pointer;" hx-get="/runs/{{ shown_run.id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML" onclick="window.openRunInspectorModal()">
+        <svg aria-hidden="true" class="icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        Inspect Run #{{ shown_run.id }} Traces
+      </button>
+    </div>
+  </section>
+  {% else %}
+  <section class="live-run-panel" style="margin-top: 12px;">
+    <div class="empty-state" style="padding: 12px; font-size: var(--fs-base); color: var(--muted);">No runs yet. Launch one from the Runs view.</div>
+  </section>
+  {% endif %}
+</div>
+
+<!-- 2. APPROVAL INSPECTOR -->
+<div id="inspector-approvals" class="cockpit-inspector-panel" data-view="approvals" style="display: none;">
+  <div class="inspector-head">
+    <div>
+      <span class="eyebrow">GOVERNANCE POLICY</span>
+      <h2>Deterministic guarantees</h2>
+    </div>
+    <div class="inspector-icons" style="position: relative;">
+      <button type="button" title="Archive note / work item" onclick="window.toggleArchiveDialog(event)">
+        <svg aria-hidden="true" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+      </button>
+      <button type="button" title="More Context Actions" onclick="window.toggleInspectorMoreMenu(event)">&bull;&bull;&bull;</button>
+    </div>
+  </div>
+
+  <section class="guarantees-panel">
+    <header>
+      <svg aria-hidden="true" class="icon" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      <div>
+        <strong>Approval executes exactly once</strong>
+        <span>Every side effect is bounded, auditable and reversible.</span>
+      </div>
+    </header>
+
+    <div class="guarantee">
+      <span><svg aria-hidden="true" class="icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg></span>
+      <div>
+        <strong>Atomic vault write</strong>
+        <p>Temp-file then fsync and rename prevents partial notes.</p>
+      </div>
+    </div>
+
+    <div class="guarantee">
+      <span><svg aria-hidden="true" class="icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg></span>
+      <div>
+        <strong>Path jail enforcement</strong>
+        <p>Resolved paths must remain inside the linked vault root.</p>
+      </div>
+    </div>
+
+    <div class="guarantee">
+      <span><svg aria-hidden="true" class="icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg></span>
+      <div>
+        <strong>Secret redaction scan</strong>
+        <p>Entropy and credential patterns checked before persistence.</p>
+      </div>
+    </div>
+
+    <div class="guarantee">
+      <span><svg aria-hidden="true" class="icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg></span>
+      <div>
+        <strong>FTS5 re-index</strong>
+        <p>Updated note is immediately available to ContextPacker.</p>
+      </div>
+    </div>
+
+    <div class="guarantee">
+      <span><svg aria-hidden="true" class="icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg></span>
+      <div>
+        <strong>Rules sync preview</strong>
+        <p>AGENTS.md and .cursorrules changes always require review.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="audit-log" style="margin-top: 14px;">
+    <header>
+      <span>AUDIT LOG</span>
+    </header>
+    {% set decided = approvals | rejectattr('status', 'equalto', 'PENDING') | list %}
+    {% for ap in decided[:5] %}
+    <div>
+      <time>{{ (ap.decided_at or ap.created_at or '')[:16] }}</time>
+      <span class="status-dot"{% if ap.status == 'REJECTED' %} style="background: var(--rose);"{% endif %}></span>
+      <span><strong>{{ ap.status | title }}</strong> {{ ap.payload.title or ap.payload.rel_path or ap.proposal_type }}</span>
+    </div>
+    {% else %}
+    <div><span>No decisions recorded yet.</span></div>
+    {% endfor %}
+  </section>
+</div>
+
+<!-- 3. RUNS INSPECTOR -->
+<div id="inspector-runs" class="cockpit-inspector-panel" data-view="runs" style="display: none;">
+  <div class="inspector-head">
+    <div>
+      <span class="eyebrow">TRACE AUDIT STREAM</span>
+      <h2>{% if runs %}Run #{{ runs[0].id }} events{% else %}Run events{% endif %}</h2>
+    </div>
+    <div class="inspector-icons" style="position: relative;">
+      <button type="button" title="Archive note / work item" onclick="window.toggleArchiveDialog(event)">
+        <svg aria-hidden="true" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+      </button>
+      <button type="button" title="More Context Actions" onclick="window.toggleInspectorMoreMenu(event)">&bull;&bull;&bull;</button>
+    </div>
+  </div>
+
+  {% if runs %}
+  {% set lr = runs[0] %}
+  <div class="process-status">
+    <span>
+      <span class="status-dot{% if lr.status in ('RUNNING', 'QUEUED') %} cyan pulse{% endif %}"></span>
+      <b>{{ lr.adapter_name }}</b>
+    </span>
+    <code>{{ lr.model_name or lr.workflow_type }}</code>
+    <em>{{ lr.status }}</em>
+  </div>
+
+  <div style="margin-top: 10px;">
+    <button type="button" class="btn-primary" style="width: 100%; padding: 6px 10px; font-size: var(--fs-xs); background: var(--cyan); color: #000; font-weight: 700; border-radius: 4px; border: none; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 5px;" hx-get="/runs/{{ lr.id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML" onclick="window.openRunInspectorModal()">
+      <svg aria-hidden="true" class="icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      Inspect Full Trace &amp; OTel Spans (#{{ lr.id }}) &rarr;
+    </button>
+  </div>
+
+  <section class="event-stream" style="margin-top: 10px;">
+    {% if lr.summary_text %}
+    <div style="font-size: var(--fs-2xs); color: var(--muted); font-weight: 700; text-transform: uppercase; margin-bottom: 3px;">Summary Output</div>
+    <pre style="max-height: 100px; overflow-y: auto; margin-bottom: 8px;">{{ lr.summary_text | trim }}</pre>
+    {% elif lr.prompt_text %}
+    <div style="font-size: var(--fs-2xs); color: var(--muted); font-weight: 700; text-transform: uppercase; margin-bottom: 3px;">Prompt Input</div>
+    <pre style="max-height: 100px; overflow-y: auto; margin-bottom: 8px;">{{ (lr.prompt_text[:300]) | trim }}</pre>
+    {% endif %}
+
+    <div style="display: flex; justify-content: space-between; align-items: center; margin: 8px 0 4px;">
+      <span style="font-size: var(--fs-2xs); font-weight: 700; color: var(--muted); letter-spacing: 0.5px;">ORDERED TRACE TIMELINE ({{ latest_run_traces | length if latest_run_traces is defined else 0 }})</span>
+      <span style="font-size: var(--fs-2xs); color: var(--muted);">Run #{{ lr.id }}</span>
+    </div>
+
+    <div class="trace-timeline-sidebar" style="display: flex; flex-direction: column; gap: 4px; max-height: 280px; overflow-y: auto; padding-right: 2px;">
+      {% if latest_run_traces %}
+        {% for t in latest_run_traces %}
+        <div style="padding: 5px 7px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border); border-radius: 4px; font-size: var(--fs-xs);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
+            <span style="display: flex; align-items: center; gap: 4px;">
+              <strong style="color: var(--cyan);">#{{ t.seq }}</strong>
+              <span class="mode-tag {% if (t.event_type|string|upper) == 'ERROR' %}rose{% elif (t.event_type|string|upper) == 'TOOL_RESULT' %}emerald{% elif (t.event_type|string|upper) == 'ASSISTANT_TEXT' %}cyan{% else %}amber{% endif %}" style="font-size: var(--fs-2xs); padding: 1px 4px;">{{ t.event_type | string | upper }}</span>
+            </span>
+            <small style="color: var(--muted); font-size: var(--fs-2xs);">{{ t.created_at[11:19] if t.created_at|length >= 19 else t.created_at }}</small>
+          </div>
+          {% if t.payload_json and t.payload_json != '{}' %}
+          <details style="margin-top: 2px;">
+            <summary style="cursor: pointer; color: var(--muted); font-size: var(--fs-2xs);">Payload details</summary>
+            <pre style="font-size: var(--fs-2xs); max-height: 90px; overflow-y: auto; background: rgba(0,0,0,0.3); padding: 4px; border-radius: 3px; margin: 2px 0 0; color: #cbd5e1; white-space: pre-wrap; word-break: break-all;">{{ t.payload_json }}</pre>
+          </details>
+          {% endif %}
+        </div>
+        {% endfor %}
+      {% else %}
+        <div style="padding: 8px; font-size: var(--fs-xs); color: var(--muted); text-align: center;">No trace events recorded yet.</div>
+      {% endif %}
+    </div>
+  </section>
+
+  {% if lr.status in ('RUNNING', 'QUEUED', 'PAUSED_ON_USER') %}
+  <form method="post" action="/runs/{{ lr.id }}/cancel" style="margin: 14px 0 0;">
+    <button type="submit" class="cancel-run">
+      Cancel Run &amp; Terminate Process
+    </button>
+  </form>
+  {% endif %}
+  {% else %}
+  <div class="empty-state" style="padding: 12px; font-size: var(--fs-base); color: var(--muted);">No runs yet, so there are no trace events.</div>
+  {% endif %}
+</div>
+
+<!-- 4. MEMORY INSPECTOR -->
+<div id="inspector-memory" class="cockpit-inspector-panel" data-view="memory" style="display: none;">
+  <div class="inspector-head">
+    <div>
+      <span class="eyebrow">RENDERED NOTE</span>
+      <h2>Vault note</h2>
+    </div>
+    <div class="inspector-icons" style="position: relative;">
+      <button type="button" title="Archive note / work item" onclick="window.toggleArchiveDialog(event)">
+        <svg aria-hidden="true" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+      </button>
+      <button type="button" title="More Context Actions" onclick="window.toggleInspectorMoreMenu(event)">&bull;&bull;&bull;</button>
+    </div>
+  </div>
+
+  {% set vault_notes = briefing.obsidian.notes if (briefing and briefing.obsidian) else [] %}
+  {% for n in vault_notes %}
+  <article class="note-reader memory-note-reader" data-note-path="{{ n.rel_path }}" style="{% if not loop.first %}display: none;{% endif %}">
+    <header>
+      <div>
+        <span class="ticket-status violet">{{ n.category | upper }}</span>
+        <h2>{{ n.title }}</h2>
+      </div>
+    </header>
+    <div class="note-meta">
+      <span><code>{{ n.rel_path }}</code></span>
+    </div>
+    <div class="untrusted-frame">
+      <span>UNTRUSTED CONTENT BOUNDARY</span>
+      <div><pre style="white-space: pre-wrap; margin: 0;">{{ n.content[:4000] }}</pre></div>
+    </div>
+  </article>
+  {% else %}
+  <div class="empty-state" style="padding: 12px; font-size: var(--fs-base); color: var(--muted);">No vault note selected. Link an Obsidian folder to read notes here.</div>
+  {% endfor %}
+</div>
+
+<!-- Modal: Archive Context Dialog -->
+{% set wt_items = work_items | selectattr('worktree_path') | list %}
+{% set archive_wi = wt_items[0] if wt_items else none %}
+{% set handoff_wi = archive_wi or (work_items[0] if work_items else none) %}
+<div id="cockpit-archive-modal" class="cockpit-modal-backdrop hidden" onclick="window.closeArchiveModal();"
+     data-archive-work-item-id="{{ archive_wi.id if archive_wi else '' }}"
+     data-archive-branch="{{ archive_wi.branch_name if archive_wi else '' }}"
+     data-handoff-work-item-id="{{ handoff_wi.id if handoff_wi else '' }}"
+     data-latest-run-id="{{ runs[0].id if runs else '' }}">
+  <div class="cockpit-modal-card" onclick="event.stopPropagation();">
+    <div class="cockpit-modal-header">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span style="color: var(--amber);">&#128451;</span>
+        <h3>Archive Workspace &amp; Context</h3>
+      </div>
+      <button type="button" class="btn-ghost" onclick="window.closeArchiveModal();" style="padding: 2px 6px;">&times;</button>
+    </div>
+    <div class="cockpit-modal-body">
+      <p style="margin: 0; font-size: var(--fs-xs); color: var(--muted);">
+        Preserve durable artifacts before completing milestone or discarding scratch branches.
+      </p>
+      <p id="archive-target-hint" style="margin: 0; font-size: var(--fs-xs); color: var(--muted);">
+        {% if archive_wi %}Worktree target: <code>#{{ archive_wi.id }} {{ archive_wi.branch_name }}</code>{% else %}No work item with an active worktree to archive.{% endif %}
+        {% if runs %}&middot; Latest run: <code>#{{ runs[0].id }}</code>{% else %}&middot; No runs to export.{% endif %}
+      </p>
+
+      <div class="archive-options-list" style="display: flex; flex-direction: column; gap: 8px;">
+        <label class="archive-option-row" style="display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; background: var(--panel);">
+          <input type="radio" name="archive_action" value="worktree" checked style="margin-top: 2px;" />
+          <div>
+            <strong style="display: block; font-size: var(--fs-sm);">Archive Worktree Branch</strong>
+            <small style="color: var(--muted); font-size: var(--fs-2xs);">Safely preserves git commits in worktree before removing checkout directory.</small>
+          </div>
+        </label>
+
+        <label class="archive-option-row" style="display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; background: var(--panel);">
+          <input type="radio" name="archive_action" value="episode" style="margin-top: 2px;" />
+          <div>
+            <strong style="display: block; font-size: var(--fs-sm);">Export Episodic Note to Obsidian</strong>
+            <small style="color: var(--muted); font-size: var(--fs-2xs);">Atomic fsync write of current decision and tests into <code>Episodes/</code>.</small>
+          </div>
+        </label>
+
+        <label class="archive-option-row" style="display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; background: var(--panel);">
+          <input type="radio" name="archive_action" value="traces" style="margin-top: 2px;" />
+          <div>
+            <strong style="display: block; font-size: var(--fs-sm);">Export OpenTelemetry Run Traces</strong>
+            <small style="color: var(--muted); font-size: var(--fs-2xs);">Downloads OTLP compliant spans and timing metrics as JSON artifact.</small>
+          </div>
+        </label>
+      </div>
+    </div>
+    <div class="cockpit-modal-footer">
+      <button type="button" class="btn-ghost" onclick="window.closeArchiveModal();">Cancel</button>
+      <button type="button" class="btn-primary" onclick="window.executeArchiveAction();">Archive Now</button>
+    </div>
+  </div>
+</div>

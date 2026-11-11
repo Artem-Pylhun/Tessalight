@@ -17,7 +17,8 @@
   <select name="adapter_name" title="Coding agent runtime">
     <option value="antigravity" {% if focused_project.preferred_adapter == 'antigravity' %}selected{% endif %}>Antigravity (agy)</option>
     <option value="hermes" {% if focused_project.preferred_adapter == 'hermes' %}selected{% endif %}>Hermes</option>
-    <option value="noop" {% if focused_project.preferred_adapter not in ('antigravity', 'hermes') %}selected{% endif %}>Noop</option>
+    <option value="claude_code" {% if focused_project.preferred_adapter == 'claude_code' %}selected{% endif %}>Claude Code</option>
+    <option value="noop" {% if focused_project.preferred_adapter not in ('antigravity', 'hermes', 'claude_code') %}selected{% endif %}>Noop</option>
   </select>
   <input type="text" name="prompt_text" placeholder="Ask a question, research repo, or propose a plan...">
   <button type="submit" class="btn-primary">&#9654; Start Run</button>

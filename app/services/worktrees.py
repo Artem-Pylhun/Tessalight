@@ -5,17 +5,27 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 import shlex
 import shutil
 import sqlite3
 import subprocess
 import sys
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from app.config import Settings, normalize_working_directory
 from app.models import ActorType, TaskStatus, WorkItem, WorkItemKind, WorkItemStatus
 from app.services import ConflictError, SecurityViolationError, ValidationError
+from app.services.git_hygiene import (
+    ensure_info_exclude,
+    find_committed_junk,
+    tracked_on_default,
+    junk_pathspecs,
+    non_junk_dirty_files,
+    remove_committed_junk,
+    stage_changes_excluding_junk,
+)
 from app.services.git_info import (
     get_commits_ahead,
     inspect_git_repo,
@@ -73,6 +83,131 @@ def detect_worktree_test_runner(worktree_path: Path, project_test_command: str =
     if (worktree_path / "go.mod").exists():
         return "go test ./..."
 
+    # 6. Plain Python scripts with test files but no project metadata
+    if _has_python_tests(worktree_path):
+        return _plain_python_test_command(worktree_path)
+
+    return ""
+
+
+# --- Test-run result classification -------------------------------------------------------------------
+# A run is ``passed`` (exit 0), ``failed`` (tests ran and some failed) or ``setup_error`` (the runner could
+# not run the tests at all: missing runner, bad discovery directory, nothing collected). A setup error is a
+# project/test-command problem, never the fault of the code a step just wrote.
+TEST_PASSED = "passed"
+TEST_FAILED = "failed"
+TEST_SETUP_ERROR = "setup_error"
+
+
+class _SetupPattern(NamedTuple):
+    regex: re.Pattern[str]
+    reason: str
+    # strong: the runner itself is broken, so it applies even when some tests seem to have run.
+    strong: bool = False
+    # zero_tests: "nothing ran" signals, also checked on exit code 0.
+    zero_tests: bool = False
+
+
+_RUNNER_MODULES = "pytest|nose2?|tox|coverage|unittest2|behave"
+SETUP_PATTERNS: tuple[_SetupPattern, ...] = (
+    # launching the command
+    _SetupPattern(re.compile(r"Failed to execute test runner:", re.I), "the test runner could not be launched", True),
+    _SetupPattern(re.compile(r"is not recognized as an internal or external command", re.I), "the test command was not found", True),
+    _SetupPattern(re.compile(r"(?:command not found|: not found$|No such file or directory: ['\"]?(?:pytest|npm|cargo|go|dotnet))", re.I | re.M), "the test command was not found", True),
+    _SetupPattern(re.compile(r"No module named '?(?:" + _RUNNER_MODULES + r")\b", re.I), "the test runner is not installed", True),
+    # unittest discovery of the test directory itself (a project module failing to import inside a test is NOT this)
+    _SetupPattern(re.compile(r"Start directory is not importable", re.I), "the unittest start directory is not importable (add tests/__init__.py or change the command)", True),
+    _SetupPattern(re.compile(r"Failed to import test module: (?:tests?|\.)\s*$", re.I | re.M), "the test directory itself could not be imported", True),
+    # nothing was collected / no tests exist
+    _SetupPattern(re.compile(r"^Ran 0 tests?\b", re.I | re.M), "no tests were found", False, True),
+    _SetupPattern(re.compile(r"NO TESTS RAN", re.I), "no tests were found", False, True),
+    # other ecosystems
+    _SetupPattern(re.compile(r"Missing script: [\"']?test", re.I), "package.json has no \"test\" script", True),
+    _SetupPattern(re.compile(r"Error: no test specified", re.I), "package.json has no real test script", True),
+    _SetupPattern(re.compile(r"no Go files|cannot find main module", re.I), "no Go files to test", True),
+    _SetupPattern(re.compile(r"could not find `Cargo\.toml`", re.I), "no Cargo.toml found", True),
+    _SetupPattern(re.compile(r"MSB1003|Could not find any project or solution|Specify a project or solution file", re.I), "no .NET project or solution found", True),
+)
+# pytest exit codes that mean "could not run the tests": 4 usage error, 5 no tests collected.
+PYTEST_SETUP_EXIT_CODES = {4: "pytest usage error (bad path or option)", 5: "pytest collected no tests"}
+# Output that shows tests really executed (so weak setup patterns must not override a genuine failure).
+_TESTS_RAN_RE = re.compile(r"^Ran [1-9]\d* tests?\b|\b[1-9]\d* (?:passed|failed|errors?)\b", re.I | re.M)
+
+
+def classify_test_result(command: str, exit_code: int, output: str) -> tuple[str, str]:
+    """Classify a finished test run as ``(status, reason)``; ``reason`` is empty unless ``setup_error``."""
+    text = output or ""
+    tokens = [t.lower() for t in re.split(r"[\s\/]+", command or "")]
+    is_pytest = any(t.startswith("pytest") or t == "py.test" for t in tokens)
+    if exit_code == 0:
+        for pat in SETUP_PATTERNS:
+            if pat.zero_tests and pat.regex.search(text):
+                return TEST_SETUP_ERROR, pat.reason
+        return TEST_PASSED, ""
+    if is_pytest and exit_code in PYTEST_SETUP_EXIT_CODES:
+        return TEST_SETUP_ERROR, PYTEST_SETUP_EXIT_CODES[exit_code]
+    for pat in SETUP_PATTERNS:
+        if pat.strong and pat.regex.search(text):
+            return TEST_SETUP_ERROR, pat.reason
+    if not _TESTS_RAN_RE.search(text):
+        for pat in SETUP_PATTERNS:
+            if not pat.strong and pat.regex.search(text):
+                return TEST_SETUP_ERROR, pat.reason
+    return TEST_FAILED, ""
+
+
+# --- Python runner choice -----------------------------------------------------------------------------
+_PYTEST_PROBE_CACHE: dict[str, bool] = {}
+
+
+def pytest_importable(executable: str) -> bool:
+    """True if ``executable -c "import pytest"`` succeeds (fixed argv, cached per executable)."""
+    if executable in _PYTEST_PROBE_CACHE:
+        return _PYTEST_PROBE_CACHE[executable]
+    try:
+        ok = (
+            subprocess.run(
+                [executable, "-c", "import pytest"],
+                shell=False,
+                capture_output=True,
+                timeout=30,
+                stdin=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        )
+    except Exception:
+        ok = False
+    _PYTEST_PROBE_CACHE[executable] = ok
+    return ok
+
+
+def _has_python_tests(worktree_path: Path) -> bool:
+    try:
+        return any(worktree_path.glob("test_*.py")) or any((worktree_path / "tests").glob("test_*.py"))
+    except Exception:
+        return False
+
+
+def _unittest_command(worktree_path: Path) -> str:
+    in_tests = (worktree_path / "tests").is_dir() and any((worktree_path / "tests").glob("test_*.py"))
+    return "python -m unittest discover -s tests" if in_tests else "python -m unittest discover -s ."
+
+
+def _plain_python_test_command(worktree_path: Path) -> str:
+    if pytest_importable(sys.executable):
+        return "python -m pytest -q"
+    return _unittest_command(worktree_path)
+
+
+def fallback_test_command(worktree_path: Path, command: str) -> str:
+    """Another runner worth one retry after ``command`` hit a setup error, or ``""`` if none applies."""
+    if not _has_python_tests(worktree_path):
+        return ""
+    is_unittest = "unittest" in command
+    if is_unittest:
+        return "python -m pytest -q" if pytest_importable(sys.executable) else ""
+    if "pytest" in command:
+        return _unittest_command(worktree_path)
     return ""
 
 
@@ -97,6 +232,8 @@ class WorktreeReviewStatus:
     is_merged_into_default: bool = False
     has_potential_conflicts: bool = False
     diff_stat: str = ""
+    # True when the branch tip differs from the default-branch tip (i.e. the branch has commits of its own).
+    has_own_commits: bool = False
 
 
 class WorktreeService:
@@ -168,6 +305,9 @@ class WorktreeService:
 
         wt_dir.parent.mkdir(parents=True, exist_ok=True)
 
+        # Local-only (.git/info/exclude, untracked): keep bytecode/caches out of every worktree's status.
+        ensure_info_exclude(repo_path)
+
         ref_check = run_git(
             repo_path, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch_name}"]
         )
@@ -224,6 +364,7 @@ class WorktreeService:
 
         ahead_commits = 0
         is_merged = False
+        has_own_commits = False
         has_conflicts = False
         diff_stat = ""
 
@@ -239,6 +380,13 @@ class WorktreeService:
                 ["merge-base", "--is-ancestor", branch_name, default_branch],
             )
             is_merged = anc_res.returncode == 0
+            tip = run_git(repo_path, ["rev-parse", "--verify", f"refs/heads/{branch_name}"])
+            base = run_git(repo_path, ["rev-parse", "--verify", f"refs/heads/{default_branch}"])
+            has_own_commits = (
+                tip.returncode == 0
+                and base.returncode == 0
+                and tip.stdout.strip() != base.stdout.strip()
+            )
 
             diff_res = run_git(
                 repo_path,
@@ -266,6 +414,7 @@ class WorktreeService:
             is_merged_into_default=is_merged,
             has_potential_conflicts=has_conflicts,
             diff_stat=diff_stat,
+            has_own_commits=has_own_commits,
         )
 
     def remove_worktree(
@@ -388,7 +537,7 @@ class WorktreeService:
             wt_path = Path(item.worktree_path).resolve()
             if wt_path.exists():
                 # Mark untracked new files with intent-to-add so git diff includes newly created files
-                run_git(wt_path, ["add", "-N", "."])
+                run_git(wt_path, ["add", "-N", "--", ".", *junk_pathspecs(wt_path)])
                 wt_diff_res = run_git(wt_path, ["diff", "HEAD"])
                 if wt_diff_res.returncode == 0 and wt_diff_res.stdout.strip():
                     uncommitted_diff = wt_diff_res.stdout
@@ -466,12 +615,39 @@ class WorktreeService:
         parsed_uncommitted_diff = parse_diff_with_comments(uncommitted_diff, active_comments)
         last_audit_result = SecurityScannerService.get_cached_audit(item.id)
 
+        wt_exists_now = bool(item.worktree_path and Path(item.worktree_path).exists())
+        generated_files: list[str] = []
+        generated_on_main: list[str] = []
+        if wt_exists_now:
+            _wt_resolved = Path(item.worktree_path).resolve()
+            generated_files = find_committed_junk(_wt_resolved, default_branch)
+            generated_on_main = tracked_on_default(_wt_resolved, generated_files, default_branch)
+
+        # Cheap, read-only hints for the "Merge into main" button (the route re-checks everything).
+        merge_blockers: list[str] = []
+        primary_snap = inspect_git_repo(repo_path, max_commits=1)
+        if primary_snap.available and primary_snap.branch != default_branch:
+            merge_blockers.append(f"primary checkout is on {primary_snap.branch}, not {default_branch}")
+        if primary_snap.available and primary_snap.is_dirty:
+            merge_blockers.append(f"{default_branch} checkout has uncommitted changes")
+        if (
+            last_test_result
+            and wt_exists_now
+            and last_test_result.get("head_sha") == self._head_sha(Path(item.worktree_path).resolve())
+            and last_test_result.get("status") not in (TEST_PASSED, TEST_SETUP_ERROR)
+        ):
+            merge_blockers.append("tests are failing on the latest commit")
+        if review.has_potential_conflicts:
+            merge_blockers.append("merge conflicts predicted")
+
         return {
             "work_item_id": item.id,
             "title": item.title,
+            "item_status": str(item.status),
             "branch_name": branch_name,
             "default_branch": default_branch,
             "worktree_path": item.worktree_path,
+            "repo_path": str(repo_path),
             "review": review,
             "commits": commits,
             "behind_commits": behind_commits,
@@ -493,6 +669,10 @@ class WorktreeService:
             "last_test_result": last_test_result,
             "last_audit_result": last_audit_result,
             "conflicts": self.inspect_worktree_conflicts(item.id),
+            "changed_files": self.changed_files(item.id),
+            "generated_files": generated_files,
+            "generated_on_main": generated_on_main,
+            "merge_blockers": merge_blockers,
         }
 
     def run_worktree_tests(
@@ -513,6 +693,7 @@ class WorktreeService:
 
         project = self._projects.get_project(item.project_id)
         test_cmd = (custom_command or "").strip()
+        explicit = bool(test_cmd or project.test_command.strip())
         if not test_cmd:
             test_cmd = detect_worktree_test_runner(wt_dir, project.test_command)
 
@@ -520,11 +701,53 @@ class WorktreeService:
             raise ValidationError(
                 f"No test command configured or detected for project {project.name!r}."
             )
-
-        cmd_parts = shlex.split(test_cmd)
-        if not cmd_parts:
+        if not shlex.split(test_cmd):
             raise ValidationError("Empty test command.")
 
+        # Generated files committed on the branch would pollute the tested/merged tree: untrack them first.
+        try:
+            remove_committed_junk(wt_dir, validate_git_ref(project.default_branch))
+        except Exception:
+            pass
+        head_sha = self._head_sha(wt_dir)
+        exit_code, combined_output, duration_ms = self._execute_test_command(wt_dir, test_cmd, timeout_sec)
+        status, reason = classify_test_result(test_cmd, exit_code, combined_output)
+        fallback_from = ""
+        if status == TEST_SETUP_ERROR and not explicit:
+            # The auto-detected runner could not run: retry once with another runner for plain Python repos.
+            alt = fallback_test_command(wt_dir, test_cmd)
+            if alt and alt != test_cmd:
+                alt_exit, alt_out, alt_ms = self._execute_test_command(wt_dir, alt, timeout_sec)
+                alt_status, alt_reason = classify_test_result(alt, alt_exit, alt_out)
+                if alt_status != TEST_SETUP_ERROR:
+                    fallback_from = test_cmd
+                    test_cmd, exit_code, combined_output = alt, alt_exit, alt_out
+                    duration_ms += alt_ms
+                    status, reason = alt_status, alt_reason
+
+        result = {
+            "work_item_id": work_item_id,
+            "command": test_cmd,
+            "command_source": "project setting" if explicit else "auto-detected",
+            "passed": status == TEST_PASSED,
+            "status": status,
+            "reason": reason,
+            "exit_code": exit_code,
+            "output": combined_output or "(No console output produced)",
+            "duration_ms": duration_ms,
+            "executed_at": datetime.now(timezone.utc).isoformat(),
+            "head_sha": head_sha,
+        }
+        if fallback_from:
+            result["fallback_from"] = fallback_from
+
+        _WORKTREE_TEST_CACHE[work_item_id] = result
+        return result
+
+    @staticmethod
+    def _execute_test_command(wt_dir: Path, test_cmd: str, timeout_sec: int) -> tuple[int, str, int]:
+        """Run ``test_cmd`` (fixed argv, shell=False) in ``wt_dir``; returns ``(exit_code, output, duration_ms)``."""
+        cmd_parts = shlex.split(test_cmd)
         # Resolve binary path safely on Windows
         resolved_bin = shutil.which(cmd_parts[0]) or cmd_parts[0]
         if cmd_parts[0] in ("python", "python3") and sys.executable:
@@ -544,36 +767,20 @@ class WorktreeService:
                 timeout=timeout_sec,
                 stdin=subprocess.DEVNULL,
             )
-            duration_ms = int((time.monotonic() - start_time) * 1000)
             exit_code = proc.returncode
-            stdout_text = proc.stdout.strip()
-            stderr_text = proc.stderr.strip()
-            combined_output = "\n".join(filter(None, [stdout_text, stderr_text]))
+            combined_output = "\n".join(filter(None, [proc.stdout.strip(), proc.stderr.strip()]))
         except subprocess.TimeoutExpired:
-            duration_ms = int((time.monotonic() - start_time) * 1000)
             exit_code = 124
             combined_output = f"Test execution timed out after {timeout_sec} seconds."
         except Exception as exc:
-            duration_ms = int((time.monotonic() - start_time) * 1000)
             exit_code = 1
             combined_output = f"Failed to execute test runner: {exc}"
+        duration_ms = int((time.monotonic() - start_time) * 1000)
 
         # Limit output to 50KB to preserve memory and UI responsiveness
         if len(combined_output) > 50_000:
             combined_output = combined_output[:25_000] + "\n... [truncated] ...\n" + combined_output[-25_000:]
-
-        result = {
-            "work_item_id": work_item_id,
-            "command": test_cmd,
-            "passed": exit_code == 0,
-            "exit_code": exit_code,
-            "output": combined_output or "(No console output produced)",
-            "duration_ms": duration_ms,
-            "executed_at": datetime.now(timezone.utc).isoformat(),
-        }
-
-        _WORKTREE_TEST_CACHE[work_item_id] = result
-        return result
+        return exit_code, combined_output, duration_ms
 
     def stream_worktree_tests(
         self,
@@ -665,19 +872,24 @@ class WorktreeService:
         if len(combined_output) > 50_000:
             combined_output = combined_output[:25_000] + "\n... [truncated] ...\n" + combined_output[-25_000:]
 
+        status, reason = classify_test_result(test_cmd, exit_code, combined_output)
         result = {
             "work_item_id": work_item_id,
             "command": test_cmd,
-            "passed": exit_code == 0,
+            "command_source": "project setting" if (custom_command or project.test_command.strip()) else "auto-detected",
+            "passed": exit_code == 0 and status == TEST_PASSED,
+            "status": status,
+            "reason": reason,
             "exit_code": exit_code,
             "output": combined_output or "(No console output produced)",
             "duration_ms": duration_ms,
             "executed_at": datetime.now(timezone.utc).isoformat(),
+            "head_sha": self._head_sha(wt_dir),
         }
 
         _WORKTREE_TEST_CACHE[work_item_id] = result
         yield f"event: result\ndata: {json.dumps(result)}\n\n"
-        yield f"event: done\ndata: {json.dumps({'passed': exit_code == 0, 'exit_code': exit_code})}\n\n"
+        yield f"event: done\ndata: {json.dumps({'passed': status == TEST_PASSED, 'status': status, 'reason': reason, 'exit_code': exit_code})}\n\n"
 
     def audit_worktree_dependencies(
         self, work_item_id: int, timeout_sec: int = 60
@@ -839,7 +1051,7 @@ class WorktreeService:
             if wt_path.exists():
                 wt_snap = inspect_git_repo(wt_path)
                 if wt_snap.is_dirty:
-                    run_git(wt_path, ["add", "-A"])
+                    stage_changes_excluding_junk(wt_path)
                     c_msg = f"Work in progress before pushing {branch_name}"
                     run_git(
                         wt_path,
@@ -907,7 +1119,7 @@ class WorktreeService:
         # Check if worktree is currently dirty
         wt_snap = inspect_git_repo(wt_path)
         if wt_snap.is_dirty:
-            run_git(wt_path, ["add", "-A"])
+            stage_changes_excluding_junk(wt_path)
             c_msg = f"Work in progress before sync with {default_branch}"
             run_git(
                 wt_path,
@@ -1086,14 +1298,341 @@ class WorktreeService:
             + (" All conflicts resolved and committed!" if committed else ""),
         }
 
+    # ------------------------------------------------------------------ review helpers
+
+    def _active_run_row(self, item: WorkItem):
+        normalized_wt = normalize_working_directory(item.worktree_path) if item.worktree_path else ""
+        return self._conn.execute(
+            """
+            SELECT id, status FROM runs
+            WHERE status IN ('QUEUED', 'RUNNING', 'PAUSED_ON_USER')
+              AND (work_item_id = ? OR (working_directory != '' AND (working_directory = ? OR working_directory = ?)))
+            LIMIT 1
+            """,
+            (item.id, normalized_wt, item.worktree_path or ""),
+        ).fetchone()
+
+    @staticmethod
+    def _head_sha(path: Path) -> str:
+        res = run_git(path, ["rev-parse", "HEAD"])
+        return res.stdout.strip() if res.returncode == 0 else ""
+
+    def changed_files(self, work_item_id: int) -> list[dict[str, Any]]:
+        """Files changed on the branch vs the default branch: ``[{path, status A|M|D, binary}]``."""
+        item = self._work_items.get_work_item(work_item_id)
+        project = self._projects.get_project(item.project_id)
+        repo_path = self._projects.resolve_project_repo(project)
+        default_branch = validate_git_ref(project.default_branch)
+        branch_name = item.branch_name or self.build_branch_name(item)
+        validate_git_ref(branch_name)
+        rng = f"{default_branch}...{branch_name}"
+        names = run_git(repo_path, ["diff", "--name-status", "--no-renames", "-z", rng])
+        if names.returncode != 0:
+            return []
+        binary: set[str] = set()
+        num = run_git(repo_path, ["diff", "--numstat", "--no-renames", "-z", rng])
+        if num.returncode == 0:
+            for rec in num.stdout.split("\0"):
+                parts = rec.split("\t", 2)
+                if len(parts) == 3 and parts[0] == "-" and parts[1] == "-":
+                    binary.add(parts[2])
+        tokens = names.stdout.split("\0")
+        files: list[dict[str, Any]] = []
+        i = 0
+        while i + 1 < len(tokens):
+            status, path = tokens[i].strip(), tokens[i + 1]
+            i += 2
+            if not status or not path:
+                continue
+            files.append({"path": path, "status": status[0], "binary": path in binary})
+        return sorted(files, key=lambda f: f["path"])
+
+    def remove_generated_files(
+        self, work_item_id: int, *, actor: ActorType | str = ActorType.HUMAN
+    ) -> dict[str, Any]:
+        """Untrack generated files (bytecode, caches...) committed on the branch; files stay on disk."""
+        if ActorType(str(actor)) != ActorType.HUMAN:
+            raise SecurityViolationError("Only a human may remove generated files from a branch.")
+        item = self._work_items.get_work_item(work_item_id)
+        if not item.worktree_path or not Path(item.worktree_path).exists():
+            raise ValidationError(f"Work item #{work_item_id} has no worktree on disk.")
+        if self._active_run_row(item) is not None:
+            raise ConflictError("Cannot change the branch while a run is active.")
+        project = self._projects.get_project(item.project_id)
+        default_branch = validate_git_ref(project.default_branch)
+        wt_path = Path(item.worktree_path).resolve()
+        removed = remove_committed_junk(wt_path, default_branch)
+        return {
+            "work_item_id": work_item_id,
+            "removed": removed,
+            "message": (
+                f"Removed {len(removed)} generated file(s) from the branch (kept on disk)."
+                if removed
+                else "No generated files are committed on this branch."
+            ),
+        }
+
+    @staticmethod
+    def _clean_review_path(raw: str) -> str:
+        clean = str(raw or "").strip().replace("\\", "/")
+        parts = clean.split("/")
+        if (
+            not clean
+            or "\x00" in clean
+            or clean.startswith("/")
+            or (len(clean) > 1 and clean[1] == ":")
+            or any(p in ("", ".", "..") for p in parts)
+        ):
+            raise ValidationError("File path must be a relative path inside the worktree.")
+        if any(p.startswith(".") for p in parts):
+            raise ValidationError("Dotfiles and .git paths cannot be removed from the review panel.")
+        return clean
+
+    def remove_file_from_branch(
+        self,
+        work_item_id: int,
+        path: str,
+        *,
+        actor: ActorType | str = ActorType.HUMAN,
+    ) -> dict[str, Any]:
+        """Human review action: undo one file's changes with a revertible commit (never a reset).
+
+        Added on the branch: ``git rm`` + commit. Modified/deleted: restore the default-branch
+        version with ``git checkout <default> -- path`` + commit.
+        """
+        if ActorType(str(actor)) != ActorType.HUMAN:
+            raise SecurityViolationError("Only a human may remove files from a branch.")
+        clean = self._clean_review_path(path)
+        item = self._work_items.get_work_item(work_item_id)
+        if item.status in TERMINAL_WORK_ITEM_STATUSES:
+            raise ConflictError(f"Work item {work_item_id} is {item.status}.")
+        if not item.worktree_path or not Path(item.worktree_path).exists():
+            raise ValidationError(f"Work item #{work_item_id} has no worktree on disk.")
+        wt_path = Path(item.worktree_path).resolve()
+        target = (wt_path / clean).resolve()
+        if not target.is_relative_to(wt_path):
+            raise SecurityViolationError("Target file path escapes the worktree.")
+        run_row = self._active_run_row(item)
+        if run_row is not None:
+            raise ConflictError(f"Cannot change files while run {run_row['id']} is {run_row['status']}.")
+        snap = inspect_git_repo(wt_path, max_commits=1)
+        if non_junk_dirty_files(snap.dirty_files):
+            raise ConflictError("The worktree has uncommitted changes: commit or discard them first.")
+
+        project = self._projects.get_project(item.project_id)
+        default_branch = validate_git_ref(project.default_branch)
+        by_path = {f["path"]: f["status"] for f in self.changed_files(work_item_id)}
+        status = by_path.get(clean)
+        if status is None:
+            raise ValidationError(f"{clean} is not changed on this branch.")
+
+        if status == "A":
+            res = run_git(wt_path, ["rm", "-q", "--", clean])
+            message = f"Remove {clean} (review)"
+            verb = "Removed"
+        else:
+            res = run_git(wt_path, ["checkout", default_branch, "--", clean])
+            message = f"Restore {clean} from {default_branch} (review)"
+            verb = "Restored"
+        if res.returncode != 0:
+            raise ConflictError(f"git failed: {res.stderr.strip() or res.stdout.strip()}")
+        commit = run_git(
+            wt_path,
+            ["-c", "user.name=Tessella", "-c", "user.email=tessella@local", "commit", "-q", "-m", message],
+        )
+        if commit.returncode != 0:
+            raise ConflictError(f"git commit failed: {commit.stderr.strip() or commit.stdout.strip()}")
+        return {
+            "work_item_id": work_item_id,
+            "path": clean,
+            "action": "removed" if status == "A" else "restored",
+            "commit_message": message,
+            "message": f"{verb} {clean} (committed; revert the commit to undo).",
+        }
+
+    def _predict_conflicts(self, repo_path: Path, default_branch: str, branch_name: str) -> bool:
+        """True if merging ``branch_name`` into ``default_branch`` would conflict (read-only)."""
+        mt = run_git(repo_path, ["merge-tree", "--write-tree", default_branch, branch_name])
+        if mt.returncode == 0:
+            return False
+        if mt.returncode == 1:
+            return True
+        # Older git without --write-tree: classic three-way merge-tree, look for conflict markers.
+        base = run_git(repo_path, ["merge-base", default_branch, branch_name])
+        if base.returncode != 0:
+            return True
+        old = run_git(repo_path, ["merge-tree", base.stdout.strip(), default_branch, branch_name])
+        return old.returncode != 0 or "<<<<<<<" in old.stdout
+
+    def merge_into_default(
+        self,
+        work_item_id: int,
+        *,
+        actor: ActorType | str = ActorType.HUMAN,
+    ) -> dict[str, Any]:
+        """Human-clicked "Merge into main": preflight, ``git merge --no-ff`` in the primary checkout, cleanup.
+
+        Every refusal raises ``ConflictError`` before anything changes (apart from the optional
+        generated-files cleanup commit on the branch). A merge that fails midway is aborted with
+        ``git merge --abort``. Never --force, reset, rebase, push or ``commit -a``.
+        """
+        resolved_actor = ActorType(str(actor))
+        if resolved_actor != ActorType.HUMAN:
+            raise SecurityViolationError("Only a human actor may merge into the default branch.")
+
+        item = self._work_items.get_work_item(work_item_id)
+        if item.status in TERMINAL_WORK_ITEM_STATUSES:
+            raise ConflictError(f"Cannot merge work item {work_item_id} in terminal status {item.status}.")
+        if item.status != WorkItemStatus.READY_FOR_REVIEW:
+            raise ConflictError(
+                f"Work item {work_item_id} is {item.status}; it must be READY_FOR_REVIEW to merge."
+            )
+
+        project = self._projects.get_project(item.project_id)
+        repo_path = self._projects.resolve_project_repo(project)
+        default_branch = validate_git_ref(project.default_branch)
+        branch_name = item.branch_name or self.build_branch_name(item)
+        validate_git_ref(branch_name)
+
+        run_row = self._active_run_row(item)
+        if run_row is not None:
+            raise ConflictError(f"Cannot merge while run {run_row['id']} is {run_row['status']}.")
+
+        ref_exists = (
+            run_git(repo_path, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch_name}"]).returncode == 0
+        )
+        if not ref_exists:
+            raise ConflictError(f"Branch {branch_name} does not exist.")
+
+        ensure_info_exclude(repo_path)  # bytecode/caches must not count as "dirty"
+
+        wt_path: Path | None = None
+        if item.worktree_path and Path(item.worktree_path).exists():
+            wt_path = Path(item.worktree_path).resolve()
+            wt_snap = inspect_git_repo(wt_path, max_commits=1)
+            if non_junk_dirty_files(wt_snap.dirty_files):
+                raise ConflictError(
+                    "The worktree has uncommitted changes: commit or discard them first "
+                    "(they would not be part of the merge)."
+                )
+
+        primary = inspect_git_repo(repo_path, max_commits=1)
+        if not primary.available:
+            raise ConflictError(primary.error or f"Invalid Git repository: {repo_path}")
+        if primary.branch != default_branch:
+            raise ConflictError(
+                f"The primary checkout is on {primary.branch!r}, not {default_branch!r}: "
+                f"switch it back to {default_branch} first."
+            )
+        status_res = run_git(repo_path, ["status", "--porcelain"])
+        if status_res.returncode != 0 or status_res.stdout.strip():
+            raise ConflictError(
+                f"The primary checkout ({default_branch}) has uncommitted changes: "
+                "commit or stash them before merging."
+            )
+
+        removed_generated: list[str] = []
+        if wt_path is not None:
+            removed_generated = remove_committed_junk(wt_path, default_branch)
+
+        ahead_res = run_git(repo_path, ["rev-list", "--count", f"{default_branch}..{branch_name}"])
+        ahead = (
+            int(ahead_res.stdout.strip())
+            if ahead_res.returncode == 0 and ahead_res.stdout.strip().isdigit()
+            else 0
+        )
+        if ahead < 1:
+            raise ConflictError(
+                f"{branch_name} has no commits ahead of {default_branch}: nothing to merge."
+            )
+
+        tests_note = ""
+        if wt_path is not None:
+            head_sha = self._head_sha(wt_path)
+            result = _WORKTREE_TEST_CACHE.get(work_item_id)
+            if not result or result.get("head_sha") != head_sha:
+                try:
+                    result = self.run_worktree_tests(work_item_id)
+                except ValidationError:
+                    result = None  # no test runner configured or detected
+            if result is None:
+                tests_note = "no test runner, merged untested"
+            elif result.get("status") == TEST_SETUP_ERROR:
+                tests_note = f"tests could not run ({result.get('reason') or 'setup error'}), merged untested"
+            elif not result.get("passed"):
+                raise ConflictError(
+                    f"Tests are failing on {branch_name} ({result.get('reason') or 'see test output'}): "
+                    "fix them before merging."
+                )
+
+        if self._predict_conflicts(repo_path, default_branch, branch_name):
+            raise ConflictError(
+                f"Merging {branch_name} into {default_branch} would conflict: "
+                f"use Sync with {default_branch} and resolve the conflicts first."
+            )
+
+        head_before = self._head_sha(repo_path)
+        merge_msg = f"Merge {branch_name}: {item.title}"
+        merge_res = run_git(
+            repo_path,
+            [
+                "-c", "user.name=Tessella",
+                "-c", "user.email=tessella@local",
+                "merge", "--no-ff", "--no-edit", "-m", merge_msg, branch_name,
+            ],
+            allow_human_merge=True,
+        )
+        if merge_res.returncode != 0:
+            summary = (merge_res.stderr.strip() or merge_res.stdout.strip() or "git merge failed")[:600]
+            run_git(repo_path, ["merge", "--abort"], allow_human_merge=True)
+            if self._head_sha(repo_path) != head_before:
+                summary += f" (WARNING: {default_branch} HEAD changed; inspect the primary checkout)"
+            raise ConflictError(f"Merge failed and was aborted: {summary}")
+
+        merge_commit = self._head_sha(repo_path)[:8]
+        warnings: list[str] = []
+        if tests_note:
+            warnings.append(tests_note)
+        try:
+            cleanup = self.merge_and_cleanup_worktree(work_item_id, actor=resolved_actor, via_merge=True)
+        except ConflictError as exc:
+            return {
+                "work_item_id": work_item_id,
+                "branch_name": branch_name,
+                "default_branch": default_branch,
+                "merged": True,
+                "merge_commit": merge_commit,
+                "removed_generated": removed_generated,
+                "warnings": [*warnings, f"merged, but cleanup failed: {exc}. Use Confirm merged to finish."],
+                "status": str(WorkItemStatus.READY_FOR_REVIEW),
+            }
+        cleanup.update(
+            {
+                "merged": True,
+                "merge_commit": merge_commit,
+                "removed_generated": removed_generated,
+                "warnings": [*warnings, *cleanup.get("warnings", [])],
+            }
+        )
+        return cleanup
+
     def merge_and_cleanup_worktree(
         self,
         work_item_id: int,
         *,
         actor: ActorType | str = ActorType.HUMAN,
         commit_message: str | None = None,
+        via_merge: bool = False,
     ) -> dict[str, Any]:
-        """Safely merge an isolated worktree branch into default_branch, prune worktree, delete local branch, and mark DONE."""
+        """Confirm-only: verify the branch is ALREADY merged, clean up, and mark DONE.
+
+        This method never runs ``git merge`` itself (``merge_into_default`` does, human-clicked).
+        The branch must already be merged; this method only checks ancestry, removes the clean worktree with a
+        non-forced ``git worktree remove``, deletes the branch with safe ``git branch -d``
+        and marks the work item DONE. ``commit_message`` is accepted for backward
+        compatibility and ignored: nothing is ever auto-committed.
+        """
+        del commit_message
         resolved_actor = ActorType(str(actor))
         if resolved_actor != ActorType.HUMAN:
             raise SecurityViolationError(
@@ -1103,7 +1642,12 @@ class WorktreeService:
         item = self._work_items.get_work_item(work_item_id)
         if item.status in TERMINAL_WORK_ITEM_STATUSES:
             raise ConflictError(
-                f"Cannot merge work item {work_item_id} in terminal status {item.status}."
+                f"Cannot confirm merge for work item {work_item_id} in terminal status {item.status}."
+            )
+        if item.status != WorkItemStatus.READY_FOR_REVIEW:
+            raise ConflictError(
+                f"Work item {work_item_id} is {item.status}; move it to READY_FOR_REVIEW "
+                "before confirming the merge."
             )
 
         project = self._projects.get_project(item.project_id)
@@ -1127,10 +1671,40 @@ class WorktreeService:
         ).fetchone()
         if non_terminal_run is not None:
             raise ConflictError(
-                f"Cannot merge while run {non_terminal_run['id']} is {non_terminal_run['status']}."
+                f"Cannot confirm merge while run {non_terminal_run['id']} is {non_terminal_run['status']}."
             )
 
-        # End any open coding/research sessions for this work item before merging
+        # 2. The human must already have merged the branch (read-only ancestry check).
+        ref_exists = (
+            run_git(
+                repo_path, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch_name}"]
+            ).returncode
+            == 0
+        )
+        anc_res = run_git(
+            repo_path,
+            ["merge-base", "--is-ancestor", branch_name, default_branch],
+        )
+        if not ref_exists or anc_res.returncode != 0:
+            raise ConflictError(
+                f"Branch {branch_name} is not merged into {default_branch} yet. "
+                f"Merge it yourself: cd {repo_path} && git merge --no-ff {branch_name} "
+                "— then click Confirm merged again."
+            )
+
+        # 3. Never auto-commit: uncommitted worktree changes would be lost from the merge.
+        wt_path: Path | None = None
+        if item.worktree_path:
+            candidate = Path(item.worktree_path).resolve()
+            if candidate.exists():
+                wt_path = candidate
+                if inspect_git_repo(wt_path).is_dirty:
+                    raise ConflictError(
+                        "The worktree has uncommitted changes: commit or discard them first "
+                        "(they are not part of the merge)."
+                    )
+
+        # End any open coding/research sessions for this work item.
         open_sess_rows = self._conn.execute(
             """
             SELECT id FROM agent_sessions
@@ -1145,131 +1719,59 @@ class WorktreeService:
             for row in open_sess_rows:
                 sess_svc.end_session(row["id"])
 
-        # 2. Guard primary repository checkout
-        self._verify_primary_repo_on_default_branch(repo_path, default_branch)
-        primary_snap = inspect_git_repo(repo_path)
-        if primary_snap.is_dirty:
-            raise ConflictError(
-                "Primary repository checkout has uncommitted changes. "
-                "Please commit or stash changes in the primary checkout before merging."
-            )
-
-        # 3. If worktree has uncommitted changes, stage and commit them on the feature branch
-        if item.worktree_path:
-            wt_path = Path(item.worktree_path).resolve()
-            if wt_path.exists():
-                wt_snap = inspect_git_repo(wt_path)
-                if wt_snap.is_dirty:
-                    add_res = run_git(wt_path, ["add", "-A"])
-                    if add_res.returncode != 0:
-                        raise ConflictError(
-                            f"Failed to stage worktree changes: {add_res.stderr.strip() or add_res.stdout.strip()}"
-                        )
-                    c_msg = commit_message or f"Complete work item #{item.id}: {item.title}"
-                    commit_res = run_git(
-                        wt_path,
-                        [
-                            "-c",
-                            "user.name=Tessella",
-                            "-c",
-                            "user.email=tessella@local",
-                            "commit",
-                            "-m",
-                            c_msg,
-                        ],
-                    )
-                    if commit_res.returncode != 0:
-                        raise ConflictError(
-                            f"Failed to commit worktree changes: {commit_res.stderr.strip() or commit_res.stdout.strip()}"
-                        )
-
-        # 4. Check ancestry & potential merge conflicts
-        anc_res = run_git(
-            repo_path,
-            ["merge-base", "--is-ancestor", branch_name, default_branch],
-        )
-        is_already_merged = anc_res.returncode == 0
-
-        if not is_already_merged:
-            mt_res = run_git(
-                repo_path,
-                ["merge-tree", "--write-tree", default_branch, branch_name],
-            )
-            if mt_res.returncode != 0:
-                raise ConflictError(
-                    f"Merge conflict detected between {branch_name} and {default_branch}. "
-                    "Please resolve conflicts before merging."
-                )
-
-            # 5. Execute safe merge in primary checkout
-            merge_msg = f"Merge work item #{item.id}: {item.title} ({branch_name})"
-            merge_res = run_git(
-                repo_path,
-                ["merge", "--no-ff", branch_name, "-m", merge_msg],
-                allow_human_merge=True,
-            )
-            if merge_res.returncode != 0:
-                raise ConflictError(
-                    f"git merge failed: {merge_res.stderr.strip() or merge_res.stdout.strip()}"
-                )
-
-        head_res = run_git(repo_path, ["rev-parse", "HEAD"])
+        head_res = run_git(repo_path, ["rev-parse", default_branch])
         merge_sha = head_res.stdout.strip()[:8] if head_res.returncode == 0 else ""
+        warnings: list[str] = []
 
-        # 6. Remove worktree directory and prune git worktree metadata
+        # 4. Remove the (clean) worktree: no --force.
+        worktree_removed = True
         if item.worktree_path:
-            wt_path = Path(item.worktree_path).resolve()
-            if wt_path.exists():
-                rm_res = run_git(repo_path, ["worktree", "remove", "--force", "--", str(wt_path)])
+            if wt_path is not None:
+                rm_res = run_git(repo_path, ["worktree", "remove", "--", str(wt_path)])
                 if rm_res.returncode != 0:
-                    pass
-                run_git(repo_path, ["worktree", "prune"])
-            self._work_items.record_worktree_removal(
-                work_item_id,
-                actor=resolved_actor,
-                discarded=False,
-            )
+                    worktree_removed = False
+                    warnings.append(
+                        "worktree not removed: "
+                        + (rm_res.stderr.strip() or rm_res.stdout.strip() or "git worktree remove failed")
+                    )
+            run_git(repo_path, ["worktree", "prune"])
+            if worktree_removed:
+                self._work_items.record_worktree_removal(
+                    work_item_id,
+                    actor=resolved_actor,
+                    discarded=False,
+                )
 
-        # 7. Safe local branch deletion (-d only, never -D)
-        del_res = run_git(
-            repo_path,
-            ["branch", "-d", branch_name],
-            allow_safe_branch_delete=True,
+        # 5. Safe local branch deletion (-d only, never -D). Needs the worktree gone.
+        branch_deleted = False
+        if worktree_removed:
+            del_res = run_git(
+                repo_path,
+                ["branch", "-d", branch_name],
+                allow_safe_branch_delete=True,
+            )
+            branch_deleted = del_res.returncode == 0
+            if not branch_deleted:
+                warnings.append(
+                    "branch not deleted: "
+                    + (del_res.stderr.strip() or del_res.stdout.strip() or "git branch -d failed")
+                )
+        else:
+            warnings.append(f"branch {branch_name} kept because its worktree is still present")
+
+        # 6. Mark DONE (item is READY_FOR_REVIEW here).
+        updated_item = self._work_items.transition_status(
+            work_item_id,
+            WorkItemStatus.DONE,
+            actor=resolved_actor,
+            reason=(
+                f"Human merged {branch_name} into {default_branch} via Tessella ({merge_sha})"
+                if via_merge
+                else f"Human confirmed {branch_name} merged into {default_branch} ({merge_sha})"
+            ),
         )
-        branch_deleted = del_res.returncode == 0
 
-        # 8. State machine transitions to DONE
-        updated_item = self._work_items.get_work_item(work_item_id)
-        if updated_item.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING):
-            updated_item = self._work_items.transition_status(
-                work_item_id,
-                WorkItemStatus.READY,
-                actor=resolved_actor,
-                reason="Prepared for review and merge",
-            )
-        if updated_item.status == WorkItemStatus.READY:
-            updated_item = self._work_items.transition_status(
-                work_item_id,
-                WorkItemStatus.IN_PROGRESS,
-                actor=resolved_actor,
-                reason="Auto-transitioned during merge",
-            )
-        if updated_item.status == WorkItemStatus.IN_PROGRESS:
-            updated_item = self._work_items.transition_status(
-                work_item_id,
-                WorkItemStatus.READY_FOR_REVIEW,
-                actor=resolved_actor,
-                reason="Work completed and ready for merge",
-            )
-        if updated_item.status == WorkItemStatus.READY_FOR_REVIEW:
-            updated_item = self._work_items.transition_status(
-                work_item_id,
-                WorkItemStatus.DONE,
-                actor=resolved_actor,
-                reason=f"Merged {branch_name} into {default_branch} ({merge_sha})",
-            )
-
-        # Auto-complete all open plan tasks belonging to this work item upon merge
+        # Auto-complete all open plan tasks belonging to this work item.
         from app.services.tasks import TaskService
         task_svc = TaskService(self._conn)
         for t in task_svc.list_tasks(item.project_id, work_item_id=work_item_id):
@@ -1282,9 +1784,12 @@ class WorktreeService:
             "default_branch": default_branch,
             "merge_sha": merge_sha,
             "branch_deleted": branch_deleted,
-            "worktree_removed": True,
+            "worktree_removed": worktree_removed,
+            "warnings": warnings,
             "status": str(updated_item.status),
         }
+
+    confirm_merged_and_cleanup = merge_and_cleanup_worktree
 
     review_status = inspect_worktree_review
 

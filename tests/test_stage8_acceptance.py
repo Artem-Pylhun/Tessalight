@@ -100,6 +100,8 @@ def test_end_to_end_m1_user_loop_via_localhost_ui(
     assert primary_branch == "main"
 
     # 5. Transition lifecycle through human review to DONE (rejecting agent DONE)
+    # Changed: moving to review now requires something to review, so leave an uncommitted change.
+    (wt_dir / "feature.txt").write_text("work in progress", encoding="utf-8")
     for next_st in ("READY", "IN_PROGRESS", "READY_FOR_REVIEW"):
         tr = client.post(
             f"/work-items/{wi_id}/transition",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import sqlite3
 
 from app.models import Note, NoteType, Task, TaskStatus
@@ -26,6 +27,9 @@ class TaskService:
         description: str = "",
         work_item_id: int | None = None,
         source_approval_id: int | None = None,
+        files_hint: Sequence[str] = (),
+        acceptance_criteria: str = "",
+        depends_on: Sequence[int] = (),
     ) -> Task:
         clean_title = title.strip()
         if not clean_title:
@@ -38,6 +42,9 @@ class TaskService:
             description=(description or "").strip(),
             work_item_id=work_item_id,
             source_approval_id=source_approval_id,
+            files_hint=files_hint,
+            acceptance_criteria=acceptance_criteria,
+            depends_on=depends_on,
         )
 
     def get_task(self, task_id: int) -> Task:
@@ -121,3 +128,12 @@ class NoteService:
     ) -> list[Note]:
         resolved = NoteType(str(note_type)) if note_type is not None else None
         return self._repo.list_by_project(project_id, note_type=resolved)
+
+    def search_notes_fts(
+        self,
+        project_id: int,
+        query: str,
+        *,
+        limit: int = 5,
+    ) -> list[Note]:
+        return self._repo.search_fts(project_id, query, limit=limit)

@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS projects (
     default_branch TEXT NOT NULL DEFAULT 'main',
     test_command TEXT NOT NULL DEFAULT '',
     is_focused INTEGER NOT NULL DEFAULT 0 CHECK (is_focused IN (0, 1)),
+    auto_approve_generated_notes INTEGER NOT NULL DEFAULT 0 CHECK (auto_approve_generated_notes IN (0, 1)),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -95,6 +96,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
         status IN ('ACTIVE', 'PAUSED', 'ENDED')
     ),
     working_directory TEXT NOT NULL DEFAULT '',
+    rolling_summary TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -107,9 +109,10 @@ CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     work_item_id INTEGER REFERENCES work_items(id) ON DELETE SET NULL,
+    task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
     session_id INTEGER REFERENCES agent_sessions(id) ON DELETE SET NULL,
     workflow_type TEXT NOT NULL CHECK (
-        workflow_type IN ('brief', 'ask', 'research', 'plan', 'continue', 'handoff')
+        workflow_type IN ('brief', 'ask', 'research', 'plan', 'continue', 'handoff', 'replan', 'review')
     ),
     execution_mode TEXT NOT NULL CHECK (
         execution_mode IN ('DETERMINISTIC', 'READ_ONLY', 'WORKSPACE_WRITE')
@@ -126,6 +129,12 @@ CREATE TABLE IF NOT EXISTS runs (
     completion_tokens INTEGER,
     duration_ms INTEGER,
     error_message TEXT,
+    attempt INTEGER NOT NULL DEFAULT 1,
+    max_attempts INTEGER NOT NULL DEFAULT 1,
+    idempotency_key TEXT,
+    lease_owner TEXT,
+    heartbeat_at TEXT,
+    run_token_hash TEXT,
     started_at TEXT,
     finished_at TEXT,
     created_at TEXT NOT NULL
@@ -204,6 +213,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     status TEXT NOT NULL DEFAULT 'OPEN' CHECK (
         status IN ('OPEN', 'IN_PROGRESS', 'DONE', 'CANCELLED')
     ),
+    files_hint_json TEXT NOT NULL DEFAULT '[]',
+    acceptance_criteria TEXT NOT NULL DEFAULT '',
+    depends_on_json TEXT NOT NULL DEFAULT '[]',
     source_approval_id INTEGER REFERENCES approvals(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -239,8 +251,85 @@ CREATE TABLE IF NOT EXISTS pr_review_comments (
     diff_side TEXT NOT NULL DEFAULT 'new' CHECK (diff_side IN ('old', 'new', 'context')),
     comment_text TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    resolved INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_pr_comments_work_item
     ON pr_review_comments (work_item_id, id);
+
+CREATE TABLE IF NOT EXISTS spans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trace_id TEXT NOT NULL,
+    span_id TEXT NOT NULL UNIQUE,
+    parent_span_id TEXT,
+    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    work_item_id INTEGER REFERENCES work_items(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'INTERNAL'
+        CHECK (kind IN ('INTERNAL', 'CLIENT', 'SERVER')),
+    status_code TEXT NOT NULL DEFAULT 'OK'
+        CHECK (status_code IN ('UNSET', 'OK', 'ERROR')),
+    start_time_unix_nano INTEGER NOT NULL,
+    end_time_unix_nano INTEGER,
+    duration_ms INTEGER,
+    attributes_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_spans_run_id
+    ON spans (run_id, start_time_unix_nano ASC);
+
+CREATE INDEX IF NOT EXISTS idx_spans_trace_id
+    ON spans (trace_id);
+
+CREATE TABLE IF NOT EXISTS eval_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    suite_name TEXT NOT NULL,
+    case_name TEXT NOT NULL,
+    adapter_name TEXT NOT NULL,
+    model_name TEXT NOT NULL DEFAULT '',
+    prompt_version TEXT NOT NULL DEFAULT 'v1',
+    passed INTEGER NOT NULL DEFAULT 0 CHECK (passed IN (0, 1)),
+    plan_valid INTEGER NOT NULL DEFAULT 0 CHECK (plan_valid IN (0, 1)),
+    scope_adherent INTEGER NOT NULL DEFAULT 0 CHECK (scope_adherent IN (0, 1)),
+    tool_correct INTEGER NOT NULL DEFAULT 0 CHECK (tool_correct IN (0, 1)),
+    attempts_used INTEGER NOT NULL DEFAULT 1,
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    duration_ms INTEGER,
+    trajectory_json TEXT NOT NULL DEFAULT '[]',
+    error_text TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_eval_runs_suite_adapter
+    ON eval_runs (suite_name, adapter_name, model_name);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+    title,
+    content,
+    note_type,
+    obsidian_rel_path,
+    project_id UNINDEXED,
+    note_id UNINDEXED
+);
+
+CREATE TABLE IF NOT EXISTS handoff_packets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    work_item_id INTEGER REFERENCES work_items(id) ON DELETE SET NULL,
+    run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL,
+    from_role TEXT NOT NULL,
+    to_role TEXT NOT NULL,
+    from_adapter TEXT NOT NULL,
+    to_adapter TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    open_questions_json TEXT NOT NULL DEFAULT '[]',
+    artifacts_json TEXT NOT NULL DEFAULT '[]',
+    source_approval_id INTEGER REFERENCES approvals(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_handoff_packets_work_item
+    ON handoff_packets (work_item_id, id DESC);

@@ -34,10 +34,15 @@ sessions safely, and preserve durable project knowledge in Obsidian.
 - Never allow an LLM to directly write to Obsidian or mutate high-impact state.
 - Agents may only create proposals through MCP tools.
 - Deterministic Python code validates proposals and performs approved writes.
+- Narrow exception: inside an already human-started WORKSPACE_WRITE run, `TextToolCallApplier` may apply
+  write/edit/append/delete tool calls that a local model printed as text, path-jailed to the isolated worktree
+  (no dotfiles, no `.git`, no escapes, no commands). Opt-out via `TESSELLA_APPLY_TEXT_TOOL_CALLS=0`.
 
 ## Git and worktree rules
 
-- Never run `git merge`, `git rebase`, `git push`, or destructive branch deletion.
+- Never run `git rebase`, `git push`, or destructive branch deletion. `git merge` runs only when a human clicks
+  **Merge into main** (after preflight checks; aborted on failure) or **Sync with main** inside the work item's
+  worktree; agents and automation never merge.
 - Use `subprocess.run` with `shell=False` and fixed argument arrays.
 - Never interpolate user input into shell commands.
 - Coding work items must use an isolated Git worktree and dedicated branch.
@@ -53,6 +58,7 @@ sessions safely, and preserve durable project knowledge in Obsidian.
 - Block access to `.obsidian/`, `.git/`, `.trash/`, dotfiles, and non-Markdown files.
 - Read-only access is the default.
 - Writes occur only after explicit human approval.
+- Exception: when a project enables `auto_approve_generated_notes`, notes generated deterministically by Tessella (episodic work item notes and scan refreshes) are written without per-note approval; this setting is the human's standing approval. Agent-written notes always require approval.
 - Use atomic write: temporary file, flush, then rename.
 
 ## Security rules
@@ -110,7 +116,8 @@ A change is done only when:
 
 1. Tests pass.
 2. No unsafe shell execution exists.
-3. No automatic Git merge, rebase, push, or destructive deletion exists.
+3. No automatic Git rebase, push, or destructive deletion exists, and `git merge` is reachable only from the
+   human-clicked **Merge into main** (preflight + `merge --abort` on failure) and **Sync with main** actions.
 4. Obsidian access remains path-jailed and read-only unless explicitly approved.
 5. The UI remains bound to localhost.
 6. Documentation and decision records are updated when architecture changes.
@@ -130,7 +137,7 @@ Never implement features from historical documents unless the user explicitly as
 <!-- START_TESSELLA_RULES -->
 ## In-Repo Coding Rules (Synced from Obsidian)
 
-# Tessalight — Coding Rules for IDE Agents (.cursorrules)
+# Tessella — Coding Rules for IDE Agents (.cursorrules)
 # Synced from Obsidian on 2026-11-01 16:49:17
 
 ## Architecture Principles

@@ -1,8 +1,8 @@
 <div class="client-report-drawer" style="padding: 1rem; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 1rem;">
   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; border-bottom: 1px solid var(--border-subtle); padding-bottom: 0.5rem; flex-wrap: wrap; gap: 0.5rem;">
     <div>
-      <h3 style="margin: 0; font-size: 1.1rem; color: var(--accent);">&#128203; Client Progress &amp; Release Report</h3>
-      <span class="muted" style="font-size: 0.75rem;">Generated for {{ report.project_name }} &bull; {{ report.generated_at }}</span>
+      <h3 style="margin: 0; font-size: var(--fs-md); color: var(--accent);">&#128203; Client Progress &amp; Release Report</h3>
+      <span class="muted" style="font-size: var(--fs-xs);">Generated for {{ report.project_name }} &bull; {{ report.generated_at }}</span>
     </div>
     <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
       <a href="/projects/{{ project_id }}/client-report/export?print=1" target="_blank" class="btn-small btn-secondary" title="Open printable report or save as PDF">&#128438;&#65039; Print / PDF</a>
@@ -11,7 +11,7 @@
       <form method="post" action="/projects/{{ project_id }}/client-report/propose-note" hx-post="/projects/{{ project_id }}/client-report/propose-note" hx-target="#approvals-panel" hx-swap="innerHTML" data-refresh-panels="approvals" style="margin: 0;">
         <button type="submit" class="btn-small btn-primary" title="Post to Approval Queue to write into Obsidian">&#128221; Propose to Obsidian</button>
       </form>
-      <button type="button" class="btn-icon" onclick="var p=document.getElementById('client-report-panel'); if(p) p.innerHTML='';" style="background: none; border: none; color: var(--muted); cursor: pointer; font-size: 1.2rem; padding: 0 0.3rem;" title="Close report">&times;</button>
+      <button type="button" class="btn-icon" onclick="var p=document.getElementById('client-report-panel'); if(p) p.innerHTML='';" style="background: none; border: none; color: var(--muted); cursor: pointer; font-size: var(--fs-md); padding: 0 0.3rem;" title="Close report">&times;</button>
     </div>
   </div>
 
@@ -21,5 +21,5 @@
     <span class="tag muted">&#128203; {{ report.planning_count }} Planned</span>
   </div>
 
-  <textarea id="client-report-content" class="spec-textarea" style="width: 100%; min-height: 280px; font-family: monospace; font-size: 0.8rem; background: #0a0d14; padding: 0.75rem;" readonly>{{ report.markdown }}</textarea>
+  <textarea id="client-report-content" class="spec-textarea" style="width: 100%; min-height: 280px; font-family: monospace; font-size: var(--fs-sm); background: var(--card); padding: 0.75rem;" readonly>{{ report.markdown }}</textarea>
 </div>

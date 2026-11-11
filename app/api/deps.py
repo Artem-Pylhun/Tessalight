@@ -158,10 +158,284 @@ def is_htmx(request: Request) -> bool:
     return request.headers.get("HX-Request", "").lower() == "true"
 
 
+def safe_return_to(value: object, default: str = "/") -> str:
+    """Return ``value`` only if it is a same-origin relative path, else ``default``."""
+    if not isinstance(value, str):
+        return default
+    v = value.strip()
+    if not v.startswith("/") or v.startswith("//") or "\\" in v:
+        return default
+    if any(ord(c) < 32 for c in v) or "://" in v.split("?", 1)[0]:
+        return default
+    return v
+
+
+async def return_url(request: Request, default: str = "/") -> str:
+    """Redirect target from a form's hidden ``return_to`` (+ optional ``toast``) field."""
+    from urllib.parse import urlencode
+
+    if "application/json" in request.headers.get("Content-Type", ""):
+        return default
+    try:
+        form = await request.form()
+    except Exception:
+        return default
+    target = safe_return_to(form.get("return_to"), default)
+    toast = str(form.get("toast", "")).strip()[:120]
+    if toast and target != default:
+        sep = "&" if "?" in target else "?"
+        target = f"{target}{sep}{urlencode({'toast': toast})}"
+    return target
+
+
+def toast_url(target: str, toast: str, kind: str = "", *, limit: int = 300) -> str:
+    """Append a (length-capped) ``toast`` query param (+ optional ``tk`` kind) to a redirect target."""
+    from urllib.parse import urlencode
+
+    params = {"toast": toast[:limit]}
+    if kind in ("warn", "error"):
+        params["tk"] = kind
+    sep = "&" if "?" in target else "?"
+    return f"{target}{sep}{urlencode(params)}"
+
+
+async def form_return_to(request: Request) -> str:
+    """FastAPI dependency: the form's validated ``return_to`` (+toast) target, or ``""``.
+
+    Lets browser form posts (no JSON, no HX-Request) land back where they came from.
+    """
+    if is_htmx(request) or wants_json(request):
+        return ""
+    return await return_url(request, default="")
+
+
+async def back_redirect(request: Request, fallback: Response | None = None) -> Response | None:
+    """Redirect to the form's ``return_to`` for plain browser posts, else ``fallback``."""
+    from fastapi.responses import RedirectResponse
+
+    target = await form_return_to(request)
+    if target:
+        return RedirectResponse(url=target, status_code=303)
+    return fallback
+
+
 def wants_json(request: Request) -> bool:
     accept = request.headers.get("Accept", "")
     content_type = request.headers.get("Content-Type", "")
     return "application/json" in accept or "application/json" in content_type
+
+
+def _mcp_server_status(settings: Settings) -> list[dict[str, Any]]:
+    vault = settings.vault_root
+    vault_ok = bool(vault and Path(vault).is_dir())
+    db_ok = Path(settings.db_path).exists()
+    return [
+        {
+            "name": "tessella-obsidian",
+            "ok": vault_ok,
+            "label": "stdio" if vault_ok else "no vault",
+            "detail": str(vault) if vault_ok else "Set VAULT_ROOT to enable vault tools.",
+        },
+        {
+            "name": "tessella-companion",
+            "ok": db_ok,
+            "label": "stdio" if db_ok else "no db",
+            "detail": str(settings.db_path),
+        },
+    ]
+
+
+def _adapter_health(focused: Any, settings: Settings) -> dict[str, Any]:
+    import shutil
+
+    from app.agents.factory import binary_for_adapter, canonical_adapter_name
+
+    if focused is None:
+        return {"ok": True, "label": "IDLE", "detail": "No project focused."}
+    adapter = canonical_adapter_name(getattr(focused, "preferred_adapter", "noop"))
+    binary = binary_for_adapter(adapter, settings)
+    if binary is None:
+        return {"ok": True, "label": "HEALTHY", "detail": "Offline noop adapter."}
+    found = shutil.which(binary) or (binary if Path(binary).is_file() else None)
+    if found:
+        return {"ok": True, "label": "HEALTHY", "detail": found}
+    return {"ok": False, "label": "CLI MISSING", "detail": f"{binary!r} not found on PATH."}
+
+
+def build_step_views(
+    conn: sqlite3.Connection,
+    work_items: list[Any],
+    wi_tasks: dict[int, list[Any]],
+    project_test_command: str = "",
+) -> dict[int, dict[str, Any]]:
+    """Per work item step checklist: state, latest run status/error and commit SHA per task."""
+    from app.services.step_chain import (
+        STEP_REVERTED_ACTION,
+        TESTS_SETUP_ERROR_ACTION,
+        VERIFY_FAILED_PREFIX,
+        list_step_commits,
+        setup_error_warning,
+    )
+    from app.services.worktrees import _WORKTREE_TEST_CACHE, detect_worktree_test_runner
+
+    views: dict[int, dict[str, Any]] = {}
+    for wi in work_items:
+        if str(wi.status) not in ("IN_PROGRESS", "BLOCKED_ON_USER", "READY_FOR_REVIEW"):
+            continue
+        tasks = sorted(wi_tasks.get(wi.id) or [], key=lambda t: t.id)
+        if not tasks:
+            continue
+        wt = Path(wi.worktree_path) if wi.worktree_path else None
+        steps: list[dict[str, Any]] = []
+        commits: dict[int, str] = {}
+        if wt is not None and wt.exists():
+            try:
+                commits = {tid: sha for tid, sha in list_step_commits(wt)}
+            except Exception:
+                commits = {}
+        stale_after: dict[int, int] = {}
+        setup_events: dict[int, dict[str, Any]] = {}
+        for ev in conn.execute(
+            "SELECT detail_json FROM work_item_events WHERE work_item_id = ? AND event_type = 'updated' ORDER BY id",
+            (wi.id,),
+        ).fetchall():
+            try:
+                det = json.loads(ev["detail_json"] or "{}")
+            except ValueError:
+                continue
+            if det.get("action") == TESTS_SETUP_ERROR_ACTION and "task_id" in det:
+                setup_events[int(det["task_id"])] = det
+                continue
+            if det.get("action") == STEP_REVERTED_ACTION and "task_id" in det:
+                tid_ = int(det["task_id"])
+                stale_after[tid_] = max(stale_after.get(tid_, 0), int(det.get("after_run_id") or 0))
+        for idx, t in enumerate(tasks, start=1):
+            # Runs that predate the latest revert of this step no longer describe its state.
+            row = conn.execute(
+                "SELECT id, status, error_message FROM runs WHERE task_id = ? AND id > ? ORDER BY id DESC LIMIT 1",
+                (t.id, stale_after.get(int(t.id), 0)),
+            ).fetchone()
+            run_status = str(row["status"]) if row else ""
+            run_error = str(row["error_message"] or "") if row else ""
+            if str(t.status) == "DONE":
+                state = "done"
+            elif run_status == "RUNNING":
+                state = "running"
+            elif run_status == "QUEUED":
+                state = "queued"
+            elif run_status == "PAUSED_ON_USER":
+                state = "paused"
+            elif run_status == "FAILED":
+                state = "failed"
+            else:
+                state = "open"
+            full_sha = commits.get(int(t.id), "")
+            verify_failed = False
+            warning = ""
+            reason = run_error if state == "failed" else ""
+            if state == "failed" and (run_error.startswith(VERIFY_FAILED_PREFIX) or " rewrote " in run_error):
+                if not full_sha:
+                    # The flagged commit was reverted: the step is simply open again.
+                    state, reason = "open", ""
+                else:
+                    verify_failed = run_error.startswith(VERIFY_FAILED_PREFIX)
+                    kept = []
+                    for ln in run_error.splitlines():
+                        if " rewrote " in ln and ln.startswith("Step "):
+                            warning = ln
+                        else:
+                            kept.append(ln)
+                    reason = chr(10).join(kept).strip()
+            sha = full_sha[:7] if state in ("done", "failed") else ""
+            sev = setup_events.get(int(t.id))
+            setup_warning = ""
+            if sev and state == "done" and int(sev.get("after_run_id") or 0) > stale_after.get(int(t.id), 0):
+                setup_warning = str(sev.get("warning") or "")
+            steps.append(
+                {
+                    "task": t,
+                    "index": idx,
+                    "state": state,
+                    "run_id": int(row["id"]) if row else None,
+                    "run_error": reason if state == "failed" else "",
+                    "sha": sha,
+                    "revertable": bool(full_sha) and state in ("done", "failed"),
+                    "verify_failed": verify_failed,
+                    "warning": warning,
+                    "setup_warning": setup_warning,
+                }
+            )
+        done = sum(1 for s in steps if s["state"] == "done")
+        running = next((s for s in steps if s["state"] in ("running", "queued")), None)
+        failed = next((s for s in steps if s["state"] == "failed"), None)
+        tests = _WORKTREE_TEST_CACHE.get(wi.id)
+        tests_setup_error = bool(tests is not None and tests.get("status") == "setup_error")
+        test_warning = ""
+        if tests_setup_error:
+            test_warning = setup_error_warning(str(tests.get("reason") or ""), str(tests.get("command") or ""))
+        elif not (tests is not None and tests.get("passed")):
+            test_warning = next((s_["setup_warning"] for s_ in reversed(steps) if s_["setup_warning"]), "")
+        test_cmd = detect_worktree_test_runner(wt, project_test_command) if wt is not None else project_test_command.strip()
+        summary = f"{done} of {len(steps)} steps done"
+        if failed is not None:
+            summary += f" \u00b7 step {failed['index']} failed"
+        elif running is not None:
+            summary += f" \u00b7 step {running['index']} {running['state']}"
+        views[wi.id] = {
+            "summary": summary,
+            "revertable": sum(1 for s_ in steps if s_["revertable"]),
+            "steps": steps,
+            "done": done,
+            "total": len(steps),
+            "running": running,
+            "failed": failed,
+            "tests_failed": bool(
+                tests is not None and not tests.get("passed", True) and not tests_setup_error
+            ),
+            "tests_setup_error": tests_setup_error,
+            "test_warning": test_warning,
+            "test_command": test_cmd,
+            "test_source": "project setting" if project_test_command.strip() else "auto-detected",
+        }
+    return views
+
+
+NOTE_PROPOSAL_TYPES = ("write_obsidian_note", "append_obsidian_note")
+
+
+def note_origin_label(ap: ApprovalView) -> str:
+    """Who wrote a note proposal: Tessella (deterministic) or an agent."""
+    origin = str((ap.payload or {}).get("origin") or "")
+    if origin == "tessella-generated":
+        return "Tessella-generated episode"
+    if origin == "tessella-scan":
+        return "Tessella scan refresh"
+    if ap.run_id is not None:
+        return "agent-written"
+    return "proposed note"
+
+
+templates.env.globals["note_origin_label"] = note_origin_label
+
+
+def build_wi_docs(work_items: list[Any], approvals: list[ApprovalView]) -> dict[int, dict[str, Any]]:
+    """Per work item in READY_FOR_REVIEW/DONE: pending note proposals and system auto-written notes."""
+    docs: dict[int, dict[str, Any]] = {}
+    for wi in work_items:
+        if str(wi.status) not in ("READY_FOR_REVIEW", "DONE"):
+            continue
+        mine = [a for a in approvals if a.work_item_id == wi.id and a.proposal_type in NOTE_PROPOSAL_TYPES]
+        pending = [a for a in mine if a.status == "PENDING"]
+        auto = [
+            a for a in mine
+            if a.status == "APPROVED" and a.reviewer_note.startswith("[system] auto-approved")
+        ]
+        if pending or auto:
+            docs[wi.id] = {
+                "pending": sorted(pending, key=lambda a: a.id),
+                "auto": sorted(auto, key=lambda a: a.id),
+            }
+    return docs
 
 
 def build_dashboard_context(
@@ -179,6 +453,11 @@ def build_dashboard_context(
     runs = []
     tasks = []
     briefing = None
+    wi_steps: dict[int, dict[str, Any]] = {}
+    wi_docs: dict[int, dict[str, Any]] = {}
+    run_metrics: dict[str, Any] = {}
+    latest_run_spans: list[Any] = []
+    latest_run_traces: list[Any] = []
 
     if focused is not None:
         wi_svc = WorkItemService(conn)
@@ -214,6 +493,27 @@ def build_dashboard_context(
         )
         tasks = TaskService(conn).list_tasks(focused.id)
 
+        if runs:
+            try:
+                latest_run_traces = RunService(
+                    conn,
+                    trace_payload_max_bytes=settings.trace_payload_max_bytes,
+                    vault_root=settings.vault_root,
+                ).list_traces(runs[0].id)
+            except Exception:
+                latest_run_traces = []
+
+        try:
+            from app.services.telemetry import TelemetryService
+
+            tel = TelemetryService(conn)
+            run_metrics = tel.get_project_metrics(focused.id)
+            if runs:
+                latest_run_spans = tel.list_spans_for_run(runs[0].id)
+        except Exception:
+            run_metrics = {}
+            latest_run_spans = []
+
         # Index plans by work item
         wi_plans: dict[int, dict[str, Any]] = {}
         for ap in approvals:
@@ -224,6 +524,9 @@ def build_dashboard_context(
                 elif ap.status == "APPROVED":
                     cur["approved_plan"] = ap
                 wi_plans[ap.work_item_id] = cur
+
+        # Documentation notes per work item in review/done: pending proposals and auto-written notes
+        wi_docs = build_wi_docs(work_items, approvals)
 
         # Index latest run by work item
         wi_runs: dict[int, Any] = {}
@@ -241,11 +544,15 @@ def build_dashboard_context(
         import re
         task_runs: dict[int, Any] = {}
         for r in runs:
-            m = re.search(r"Execute Task #(\d+):", r.prompt_text or "")
-            if m:
-                tid = int(m.group(1))
-                if tid not in task_runs:
-                    task_runs[tid] = r
+            tid = getattr(r, "task_id", None)
+            if tid is None:
+                m = re.search(r"Execute Task #(\d+):", r.prompt_text or "")
+                if m:
+                    tid = int(m.group(1))
+            if tid is not None and tid not in task_runs:
+                task_runs[tid] = r
+
+        wi_steps = build_step_views(conn, work_items, wi_tasks, focused.test_command)
 
         # Dynamically include BriefingService once Stage 6 module is present
         try:
@@ -269,10 +576,15 @@ def build_dashboard_context(
         "runs": runs,
         "tasks": tasks,
         "briefing": briefing,
+        "run_metrics": run_metrics,
+        "latest_run_spans": latest_run_spans,
+        "latest_run_traces": latest_run_traces,
         "pr_reviews": pr_reviews,
         "wi_plans": wi_plans if focused is not None else {},
+        "wi_docs": wi_docs,
         "wi_runs": wi_runs if focused is not None else {},
         "wi_tasks": wi_tasks if focused is not None else {},
+        "wi_steps": wi_steps,
         "task_runs": task_runs if focused is not None else {},
         "settings": settings,
         "code_root": str(settings.code_root or ""),
@@ -282,4 +594,6 @@ def build_dashboard_context(
         "open_tasks_count": open_tasks_count,
         "active_runs_count": active_runs_count,
         "active_worktrees_count": active_worktrees_count,
+        "mcp_servers": _mcp_server_status(settings),
+        "adapter_health": _adapter_health(focused, settings),
     }

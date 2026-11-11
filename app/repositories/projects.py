@@ -125,6 +125,7 @@ class ProjectRepository:
         obsidian_path: str | None = None,
         default_branch: str | None = None,
         test_command: str | None = None,
+        auto_approve_generated_notes: bool | None = None,
     ) -> Project | None:
         existing = self.get_by_id(project_id)
         if existing is None:
@@ -134,6 +135,11 @@ class ProjectRepository:
         new_obs = obsidian_path if obsidian_path is not None else existing.obsidian_path
         new_branch = default_branch if default_branch is not None else existing.default_branch
         new_test = test_command if test_command is not None else existing.test_command
+        new_auto = (
+            existing.auto_approve_generated_notes
+            if auto_approve_generated_notes is None
+            else bool(auto_approve_generated_notes)
+        )
         with immediate_transaction(self._conn):
             self._conn.execute(
                 """
@@ -142,9 +148,10 @@ class ProjectRepository:
                     obsidian_path = ?,
                     default_branch = ?,
                     test_command = ?,
+                    auto_approve_generated_notes = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (new_adapter, new_obs, new_branch, new_test, now, project_id),
+                (new_adapter, new_obs, new_branch, new_test, 1 if new_auto else 0, now, project_id),
             )
         return self.get_by_id(project_id)

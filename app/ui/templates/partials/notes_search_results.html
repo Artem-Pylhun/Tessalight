@@ -1,0 +1,19 @@
+{% if not query %}
+<div class="empty-state" style="padding: 12px; font-size: var(--fs-base); color: var(--muted);">Type to search the project vault.</div>
+{% elif not hits %}
+<div class="empty-state" style="padding: 12px; font-size: var(--fs-base); color: var(--muted);">No vault notes match &ldquo;{{ query }}&rdquo;.</div>
+{% else %}
+<div class="memory-grid">
+  {% for h in hits %}
+  <article>
+    <header><span>{{ h.note_type | upper }}</span></header>
+    <h3>{{ h.title }}</h3>
+    <p>{{ h.preview }}</p>
+    <footer>
+      <span><code>{{ h.rel_path }}</code></span>
+      <button type="button" data-note-path="{{ h.rel_path }}" onclick="window.selectMemoryNote &amp;&amp; window.selectMemoryNote(this.dataset.notePath);">Open note &rarr;</button>
+    </footer>
+  </article>
+  {% endfor %}
+</div>
+{% endif %}

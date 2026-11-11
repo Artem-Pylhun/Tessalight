@@ -235,3 +235,60 @@ def test_invalid_answer_submissions(
 
     with pytest.raises(ValidationError, match="cannot be empty"):
         runs.submit_answer_and_resume(r.id, "   ")
+
+
+def test_answer_closes_paused_run_and_startup_repair(
+    db_conn: sqlite3.Connection,
+    settings: Settings,
+    temp_git_repo: Path,
+) -> None:
+    proj = ProjectService(db_conn, settings).register_project(
+        name="Alpha Close", repo_path="$CODE_ROOT/alpha-app", default_branch="main"
+    )
+    wi_svc = WorkItemService(db_conn)
+    wi = wi_svc.create_work_item(project_id=proj.id, title="Close paused", kind=WorkItemKind.FEATURE)
+    wi = WorktreeService(db_conn, settings).ensure_worktree(wi.id)
+    wi = wi_svc.transition_status(wi.id, WorkItemStatus.READY, actor=ActorType.HUMAN)
+    wi = wi_svc.transition_status(wi.id, WorkItemStatus.IN_PROGRESS, actor=ActorType.HUMAN)
+    sess = SessionService(db_conn, settings=settings).start_session(
+        project_id=proj.id,
+        work_item_id=wi.id,
+        session_kind=SessionKind.CODING,
+        working_directory=wi.worktree_path,
+        native_session_id="native-close-1",
+    )
+    runs = RunService(db_conn, settings=settings)
+    r1 = runs.create_run(
+        project_id=proj.id,
+        work_item_id=wi.id,
+        session_id=sess.id,
+        workflow_type=WorkflowType.CONTINUE,
+        execution_mode=ExecutionMode.WORKSPACE_WRITE,
+        start_immediately=True,
+    )
+    runs.execute_with_adapter(r1.id, _QuestioningAdapter(["0- or 1-based?"]))
+    assert runs.get_run(r1.id).status == RunStatus.PAUSED_ON_USER
+
+    resumed = runs.submit_answer_and_resume(r1.id, "1-based", adapter=_AnsweringConsumerAdapter())
+    closed = runs.get_run(r1.id)
+    assert closed.status == RunStatus.COMPLETED
+    assert f"resumed as Run #{resumed.id}" in closed.summary_text
+    assert closed.finished_at
+
+    # Simulate an old DB where the paused run was left open after resuming.
+    db_conn.execute("UPDATE runs SET status = 'PAUSED_ON_USER', finished_at = NULL WHERE id = ?", (r1.id,))
+    # A paused run with no later run (still waiting for an answer) must be left alone.
+    r_wait = runs.create_run(
+        project_id=proj.id,
+        work_item_id=wi.id,
+        workflow_type=WorkflowType.CONTINUE,
+        execution_mode=ExecutionMode.READ_ONLY,
+        start_immediately=True,
+    )
+    db_conn.execute("UPDATE runs SET status = 'PAUSED_ON_USER' WHERE id = ?", (r_wait.id,))
+    db_conn.commit()
+
+    repaired = runs.close_answered_paused_runs()
+    assert repaired == [r1.id]
+    assert runs.get_run(r1.id).status == RunStatus.COMPLETED
+    assert runs.get_run(r_wait.id).status == RunStatus.PAUSED_ON_USER

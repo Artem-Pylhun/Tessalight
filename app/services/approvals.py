@@ -68,6 +68,7 @@ class ApprovalService:
         elif proposal_type == ProposalType.PROPOSE_PLAN:
             title = str(
                 normalized_payload.get("title")
+                or normalized_payload.get("objective")
                 or normalized_payload.get("description")
                 or normalized_payload.get("plan_title")
                 or "Implementation Plan"
@@ -80,8 +81,11 @@ class ApprovalService:
                 raw_steps = normalized_payload.get("tasks")
             if not isinstance(raw_steps, list) or not raw_steps:
                 raise ValidationError("propose_plan requires a non-empty list of steps.")
-            clean_steps: list[dict[str, str]] = []
+            clean_steps: list[dict[str, object]] = []
             for idx, item in enumerate(raw_steps, start=1):
+                st_files_hint: list[str] = []
+                st_acceptance = ""
+                st_depends_on: list[int] = []
                 if isinstance(item, dict):
                     st_title = str(
                         item.get("title")
@@ -99,6 +103,19 @@ class ApprovalService:
                         action_strs = [f"- {str(a).strip()}" for a in raw_actions if str(a).strip()]
                         if action_strs:
                             st_desc = (st_desc + "\n" if st_desc else "") + "\n".join(action_strs)
+                    raw_hints = item.get("files_hint") or []
+                    if isinstance(raw_hints, list):
+                        st_files_hint = [str(f).strip() for f in raw_hints if str(f).strip()]
+                    st_acceptance = str(
+                        item.get("acceptance_criteria") or item.get("acceptance") or ""
+                    ).strip()
+                    raw_deps = item.get("depends_on") or []
+                    if isinstance(raw_deps, list):
+                        for d in raw_deps:
+                            try:
+                                st_depends_on.append(int(d))
+                            except (TypeError, ValueError):
+                                pass
                 elif isinstance(item, str):
                     st_title = (item or "").strip()
                     st_desc = ""
@@ -106,7 +123,14 @@ class ApprovalService:
                     raise ValidationError(f"Invalid step format at index {idx}.")
                 if not st_title:
                     raise ValidationError(f"Step {idx} in propose_plan requires a non-empty title.")
-                clean_steps.append({"title": st_title, "description": st_desc})
+                step_entry: dict[str, object] = {"title": st_title, "description": st_desc}
+                if st_files_hint:
+                    step_entry["files_hint"] = st_files_hint
+                if st_acceptance:
+                    step_entry["acceptance_criteria"] = st_acceptance
+                if st_depends_on:
+                    step_entry["depends_on"] = st_depends_on
+                clean_steps.append(step_entry)
             normalized_payload["steps"] = clean_steps
         elif proposal_type in (
             ProposalType.WRITE_OBSIDIAN_NOTE,
@@ -151,6 +175,38 @@ class ApprovalService:
             proposal_type=resolved_type,
             payload_json=payload_json,
         )
+
+    def refresh_pending_payload(
+        self,
+        approval_id: int,
+        payload: JsonDict,
+        *,
+        work_item_id: int | None = None,
+    ) -> Approval | None:
+        """Replace the payload of a still-PENDING proposal (validated like ``propose``).
+
+        Returns the refreshed approval, or ``None`` if it was already decided (never edits decided rows).
+        """
+        existing = self.get_approval(approval_id)
+        validated = self._validate_proposal_payload(existing.proposal_type, payload)
+        payload_json, _, truncated = sanitize_payload(validated, max_bytes=self._max_payload_bytes)
+        if truncated:
+            raise ValidationError("Proposal payload exceeds maximum allowed size.")
+        with immediate_transaction(self._conn):
+            if work_item_id is None:
+                cur = self._conn.execute(
+                    "UPDATE approvals SET payload_json = ? WHERE id = ? AND status = 'PENDING'",
+                    (payload_json, approval_id),
+                )
+            else:
+                cur = self._conn.execute(
+                    "UPDATE approvals SET payload_json = ?, work_item_id = ? "
+                    "WHERE id = ? AND status = 'PENDING'",
+                    (payload_json, work_item_id, approval_id),
+                )
+        if cur.rowcount != 1:
+            return None
+        return self.get_approval(approval_id)
 
     def get_approval(self, approval_id: int) -> Approval:
         approval = self._repo.get_by_id(approval_id)
@@ -261,25 +317,61 @@ class ApprovalService:
                 actor=ActorType.HUMAN,
             )
         elif approval.proposal_type == ProposalType.PROPOSE_PLAN:
-            plan_title = str(payload.get("title", "Plan")).strip()
-            plan_desc = str(payload.get("description") or payload.get("overview", "")).strip()
+            plan_title = str(payload.get("title") or payload.get("objective") or "Plan").strip()
+            plan_desc = str(payload.get("description") or payload.get("overview") or payload.get("objective") or "").strip()
+            if payload.get("replan") and approval.work_item_id is not None:
+                from app.models import TaskStatus
+
+                existing_open = self._tasks.list_tasks(
+                    approval.project_id,
+                    status=TaskStatus.OPEN,
+                    work_item_id=approval.work_item_id,
+                )
+                for open_t in existing_open:
+                    self._tasks.update_task_status(open_t.id, TaskStatus.CANCELLED)
+
             steps = payload.get("steps", [])
+            created_task_ids: list[int] = []
             if isinstance(steps, list):
                 for step in steps:
+                    st_files_hint: list[str] = []
+                    st_acceptance = ""
+                    resolved_deps: list[int] = []
                     if isinstance(step, dict):
                         st_title = str(step.get("title", "")).strip()
                         st_desc = str(step.get("description", "")).strip()
+                        raw_hints = step.get("files_hint") or []
+                        if isinstance(raw_hints, list):
+                            st_files_hint = [str(f).strip() for f in raw_hints if str(f).strip()]
+                        st_acceptance = str(
+                            step.get("acceptance_criteria") or step.get("acceptance") or ""
+                        ).strip()
+                        raw_deps = step.get("depends_on") or []
+                        if isinstance(raw_deps, list):
+                            for d in raw_deps:
+                                try:
+                                    d_int = int(d)
+                                    if 1 <= d_int <= len(created_task_ids):
+                                        resolved_deps.append(created_task_ids[d_int - 1])
+                                    else:
+                                        resolved_deps.append(d_int)
+                                except (TypeError, ValueError):
+                                    pass
                     else:
                         st_title = str(step).strip()
                         st_desc = ""
                     if st_title:
-                        self._tasks.create_task(
+                        created_t = self._tasks.create_task(
                             project_id=approval.project_id,
                             work_item_id=approval.work_item_id,
                             title=st_title,
                             description=st_desc,
                             source_approval_id=approval.id,
+                            files_hint=st_files_hint,
+                            acceptance_criteria=st_acceptance,
+                            depends_on=resolved_deps,
                         )
+                        created_task_ids.append(created_t.id)
             self._notes.create_note(
                 project_id=approval.project_id,
                 work_item_id=approval.work_item_id,
@@ -288,6 +380,19 @@ class ApprovalService:
                 content=plan_desc or f"Plan approved with {len(steps)} steps.",
                 source_approval_id=approval.id,
             )
+            if approval.work_item_id:
+                try:
+                    from app.models import WorkItemStatus
+                    wi = self._work_items.get_work_item(approval.work_item_id)
+                    if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING):
+                        self._work_items.transition_status(
+                            wi.id,
+                            WorkItemStatus.READY,
+                            actor=ActorType.HUMAN,
+                            reason=f"Plan #{approval.id} approved by human",
+                        )
+                except Exception:
+                    pass
         elif approval.proposal_type in (
             ProposalType.WRITE_OBSIDIAN_NOTE,
             ProposalType.APPEND_OBSIDIAN_NOTE,

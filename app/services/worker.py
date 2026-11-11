@@ -41,27 +41,9 @@ class RunWorker:
         self._lock = threading.Lock()
 
     def default_adapter_factory(self, adapter_name: str, run_id: int) -> CodingAgentAdapter:
-        clean = adapter_name.strip().lower()
-        if clean in ("antigravity", "agy"):
-            return AntigravityAgentAdapter(
-                binary_path=self._settings.agy_bin,
-                model_name=self._settings.llm_model,
-                effort=self._settings.agy_effort,
-                vault_root=self._settings.vault_root,
-                db_path=self._settings.db_path,
-                run_id=run_id,
-            )
-        if clean == "hermes":
-            return HermesAgentAdapter(
-                binary_path=self._settings.hermes_bin,
-                model_name=self._settings.llm_model,
-                base_url=self._settings.llm_base_url,
-                api_key=self._settings.llm_api_key,
-                vault_root=self._settings.vault_root,
-                db_path=self._settings.db_path,
-                run_id=run_id,
-            )
-        return NoopAgentAdapter()
+        from app.agents.factory import build_adapter
+
+        return build_adapter(adapter_name, self._settings, run_id)
 
     def get_adapter(self, adapter_name: str, run_id: int) -> CodingAgentAdapter:
         if self._adapter_factory is not None:
@@ -201,6 +183,35 @@ class RunWorker:
         finally:
             conn.close()
 
+    def _maybe_score_eval(self, conn: sqlite3.Connection, run: Run) -> None:
+        from app.services.eval_harness import EvalHarnessService, parse_eval_marker
+
+        parsed = parse_eval_marker(run.prompt_text or "")
+        if parsed is None:
+            return
+        suite, case = parsed
+        try:
+            EvalHarnessService(conn, self._settings).score_run(
+                case,
+                run.id,
+                project_id=run.project_id,
+                working_directory=run.working_directory or "",
+                suite_name=suite,
+            )
+        except Exception:
+            logger.exception("Eval scoring failed for run %d", run.id)
+
+    def _maybe_finalize_agent_review(self, conn: sqlite3.Connection, run: Run) -> None:
+        """Turn a finished human-triggered agent-review run into PR line comments (never direct writes)."""
+        from app.services.router import AGENT_REVIEW_MARKER, RoleRouter
+
+        if AGENT_REVIEW_MARKER not in (run.prompt_text or ""):
+            return
+        try:
+            RoleRouter(conn, self._settings).finalize_review_run(run.id)
+        except Exception:
+            logger.exception("Agent review finalization failed for run %d", run.id)
+
     def _execute_run_task(self, run_id: int, adapter_name: str) -> None:
         conn = connect_db(self._settings.db_path)
         try:
@@ -210,10 +221,15 @@ class RunWorker:
                 return
 
             adapter = self.get_adapter(adapter_name, run_id)
-            svc.execute_with_adapter(run_id, adapter)
+            executed = svc.execute_with_adapter(run_id, adapter)
+            self._maybe_score_eval(conn, executed)
+            self._maybe_finalize_agent_review(conn, executed)
         except Exception:
             logger.exception("Error executing run %d in worker task", run_id)
         finally:
+            from app.services.telemetry import push_run_trace_async
+
+            push_run_trace_async(conn, run_id)
             with self._lock:
                 self._active_runs.discard(run_id)
             self._semaphore.release()

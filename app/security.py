@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import hmac
 import json
+import os
 import re
 import secrets
 from typing import Any
@@ -180,3 +182,51 @@ def is_valid_localhost_origin(origin_header: str | None, *, allowed_port: int) -
         f"http://localhost:{allowed_port}",
     }
     return normalized in allowed
+
+
+_STRIPPED_ENV_PREFIXES: tuple[str, ...] = (
+    "AWS_",
+    "AZURE_",
+    "GCP_",
+    "GOOGLE_APPLICATION_",
+    "STRIPE_",
+    "SLACK_",
+)
+
+_STRIPPED_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GITLAB_TOKEN",
+        "NPM_TOKEN",
+        "PYPI_TOKEN",
+        "HF_TOKEN",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "TESSELLA_SESSION_SECRET",
+        "DATABASE_URL",
+    }
+)
+
+
+def build_sanitized_agent_env(
+    base_env: Mapping[str, str] | None = None,
+    *,
+    allow_keys: set[str] | None = None,
+) -> dict[str, str]:
+    """Return a scrubbed environment dict for child CLI agents, stripping unrelated host secrets."""
+    source = base_env if base_env is not None else os.environ
+    allowed = {k.upper() for k in (allow_keys or set())}
+    sanitized: dict[str, str] = {}
+    for k, v in source.items():
+        upper_k = k.upper()
+        if upper_k in allowed:
+            sanitized[k] = v
+            continue
+        if upper_k in _STRIPPED_ENV_KEYS:
+            continue
+        if any(upper_k.startswith(pref) for pref in _STRIPPED_ENV_PREFIXES):
+            continue
+        sanitized[k] = v
+    return sanitized

@@ -1,0 +1,16 @@
+<div class="workflow-graph" data-current-node="{{ graph.current_node }}">
+  <div class="muted" style="font-size: var(--fs-sm); margin-bottom: 0.3rem;">
+    Workflow for work item #{{ graph.work_item_id }}: <strong>{{ graph.label }}</strong>
+    {% if graph.is_human_gate %}<span class="status-pill">waiting for human</span>{% endif %}
+    &middot; tasks {{ graph.completed_tasks }}/{{ graph.total_tasks }}
+    {% if graph.pending_plan_approvals %}&middot; {{ graph.pending_plan_approvals }} plan approval(s) pending{% endif %}
+  </div>
+  <ol style="list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.3rem;">
+    {% for n in graph.nodes %}
+    <li class="graph-node graph-node-{{ n.state }}" data-node="{{ n.id }}" style="border: 1px solid var(--border, #444); border-radius: 6px; padding: 0.2rem 0.5rem; font-size: var(--fs-xs);{% if n.active %} font-weight: 700;{% endif %}{% if n.state == 'upcoming' %} opacity: 0.55;{% endif %}">
+      {% if n.is_human_gate %}&#9873; {% endif %}{{ n.label }}
+      {% if n.gate_status %}<em>({{ n.gate_status }})</em>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+</div>

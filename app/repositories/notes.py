@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import sqlite3
 
 from app.models import Note, NoteType, utc_now_iso
+
+_FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_]{2,}")
 
 
 class NoteRepository:
@@ -52,9 +55,47 @@ class NoteRepository:
                 now,
             ),
         )
-        note = self.get_by_id(int(cur.lastrowid))
+        note_id = int(cur.lastrowid)
+        try:
+            self._conn.execute(
+                """
+                INSERT INTO notes_fts (rowid, title, content, project_id, note_type)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (note_id, title, content, project_id, str(note_type)),
+            )
+        except Exception:
+            pass
+        note = self.get_by_id(note_id)
         assert note is not None
         return note
+
+    def search_fts(
+        self,
+        project_id: int,
+        query: str,
+        *,
+        limit: int = 5,
+    ) -> list[Note]:
+        tokens = _FTS_TOKEN_RE.findall(query or "")
+        if not tokens:
+            return []
+        match_expr = " OR ".join(f'"{t}"' for t in tokens[:12])
+        try:
+            rows = self._conn.execute(
+                """
+                SELECT n.*
+                FROM notes_fts f
+                JOIN notes n ON n.id = f.rowid
+                WHERE f.notes_fts MATCH ? AND n.project_id = ?
+                ORDER BY bm25(f.notes_fts) ASC, n.id DESC
+                LIMIT ?
+                """,
+                (match_expr, project_id, max(1, int(limit))),
+            ).fetchall()
+            return [Note.from_row(r) for r in rows]
+        except Exception:
+            return []
 
     def get_by_id(self, note_id: int) -> Note | None:
         row = self._conn.execute(

@@ -113,9 +113,12 @@ def test_propose_plan_and_1click_implement(
 
     # 3. 1-Click Implement Plan:
     # State transitions to IN_PROGRESS, worktree allocated, and WORKSPACE_WRITE run dispatched
-    wi = wi_svc.transition_status(
+    # Plan approval already moved the item to READY; the implement flow must be idempotent.
+    assert wi_svc.get_work_item(wi.id).status == WorkItemStatus.READY
+    wi = wi_svc.transition_status_flexible(
         wi.id, WorkItemStatus.READY, actor=ActorType.HUMAN, reason="Plan approved"
     )
+    assert wi.status == WorkItemStatus.READY
     wi = wi_svc.transition_status(
         wi.id, WorkItemStatus.IN_PROGRESS, actor=ActorType.HUMAN, reason="Implementation started"
     )

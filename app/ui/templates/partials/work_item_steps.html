@@ -1,0 +1,56 @@
+{# ONE step checklist implementation (card body + stage panels). Expects wi + wi_steps from build_dashboard_context. #}
+{% set _st = wi.status | string %}
+{% set _back = '/?view=workstation&wi=' ~ wi.id %}
+{% set _sv = wi_steps.get(wi.id) if wi_steps is defined and wi_steps else none %}
+{% if _sv and _st in ('IN_PROGRESS', 'BLOCKED_ON_USER', 'READY_FOR_REVIEW') %}
+<div class="wf-steps" data-steps-for="{{ wi.id }}">
+  <div class="wf-steps-head">
+    <strong class="wf-steps-progress">{{ _sv.done }} of {{ _sv.total }} steps done</strong>
+    <span class="wf-steps-bar" aria-hidden="true"><i style="width: {{ (100 * _sv.done / _sv.total) | round | int }}%"></i></span>
+  </div>
+  <ol class="wf-steplist">
+    {% for s in _sv.steps %}
+    <li class="wf-stepitem {{ s.state }}{% if s.warning or s.setup_warning %} warned{% endif %}" data-step="{{ s.task.id }}" data-state="{{ s.state }}">
+      <span class="wf-stepnum">{% if s.state == 'done' %}&#10003;{% else %}{{ s.index }}{% endif %}</span>
+      <span class="wf-steptext">
+        {% set _full = (s.task.title or '').strip() %}
+        {% set _first = _full.split('
+', 1)[0].split('. ', 1)[0] %}
+        {% set _short = _first | truncate(90, true, '...') %}
+        {% if _short != _full %}
+        <span class="wf-steptitle truncated" title="{{ _full }}" role="button" tabindex="0" onclick="this.classList.toggle('open')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.classList.toggle('open')}"><span class="st-short">{{ _short }}</span><span class="st-full">{{ _full }}</span></span>
+        {% else %}
+        <span class="wf-steptitle">{{ _full }}</span>
+        {% endif %}
+        {% if s.state == 'failed' and s.run_error %}<small class="wf-stepreason">{{ s.run_error }}</small>{% endif %}
+        {% if s.warning %}<small class="wf-stepwarn" data-warning="step-{{ s.index }}">&#9888; {{ s.warning }}</small>{% endif %}
+        {% if s.setup_warning %}<small class="wf-stepwarn" data-warning="tests-skipped-{{ s.index }}">&#9888; {{ s.setup_warning }}</small>{% endif %}
+      </span>
+      <span class="wf-stepchip {{ s.state }}">
+        {%- if s.state == 'done' %}Done &#10003;{% if s.sha %} <code>{{ s.sha }}</code>{% endif %}
+        {%- elif s.state == 'running' %}Running
+        {%- elif s.state == 'queued' %}Queued
+        {%- elif s.state == 'failed' %}{{ 'Tests failed' if s.verify_failed else 'Failed' }}{% if s.sha %} <code>{{ s.sha }}</code>{% endif %}
+        {%- elif s.state == 'paused' %}Needs you
+        {%- else %}Open{% endif -%}
+      </span>
+      {% if s.run_id %}
+      <button type="button" class="wf-stepbtn wf-stepinspect" title="Inspect Run #{{ s.run_id }} trace" hx-get="/runs/{{ s.run_id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML" onclick="window.openRunInspectorModal()">#{{ s.run_id }} &#128269;</button>
+      {% endif %}
+      {% if _st == 'IN_PROGRESS' and not _sv.running and s.state in ('open', 'failed') %}
+      <form method="post" action="/work-items/{{ wi.id }}/tasks/{{ s.task.id }}/run" class="inline-action-form wf-stepform">
+        <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: step {{ s.index }} {{ 'retry' if s.state == 'failed' else 'started' }}" />
+        <button type="submit" class="wf-btn wf-stepbtn" data-action="{{ 'retry-step' if s.state == 'failed' else 'run-step' }}">{{ 'Retry step' if s.state == 'failed' else 'Run step' }}</button>
+      </form>
+      {% endif %}
+      {% if _st == 'IN_PROGRESS' and not _sv.running and s.revertable %}
+      <form method="post" action="/work-items/{{ wi.id }}/tasks/{{ s.task.id }}/revert" class="inline-action-form wf-stepform">
+        <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: step {{ s.index }} reverted" />
+        <button type="submit" class="wf-btn ghost wf-stepbtn" data-action="revert-step" title="Undo this step with git revert (new commit in the worktree, nothing is deleted). Revert the newest steps first: an earlier step that later steps depend on will conflict and be refused.">Revert</button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+</div>
+{% endif %}

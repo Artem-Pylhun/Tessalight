@@ -1,88 +1,553 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="grid">
-  <aside class="sidebar">
-    <section id="projects-panel" class="card sidebar-card">
-      {% include "partials/projects.html" %}
-    </section>
+<div class="app-shell" id="tessella-app-shell">
+  <!-- Mobile Header for responsive layouts -->
+  <header class="mobile-app-header">
+    <div class="mobile-brand">
+      <img src="/static/tessella-logo.svg" alt="Tessella Logo" style="width: 28px; height: 28px;" />
+      <strong>Tessella</strong>
+    </div>
+    <button type="button" class="mobile-project" onclick="window.toggleProjectSwitcher(event)">
+      <strong>{% if focused_project %}{{ focused_project.name }}{% else %}No project{% endif %}</strong>
+      {% if focused_project %}<small>&middot; {{ focused_project.default_branch }}</small>{% endif %}
+    </button>
+    <span class="mobile-local"><span class="status-dot"></span> LOCAL</span>
+    <button type="button" class="mobile-theme-toggle" onclick="window.toggleTessellaTheme && window.toggleTessellaTheme()">&#9728;</button>
+  </header>
 
-    {% if focused_project %}
-    <section id="tasks-panel" class="card sidebar-card">
-      {% include "partials/tasks.html" %}
-    </section>
-    {% endif %}
+  <!-- Left Rail -->
+  {% include "partials/cockpit_sidebar.html" %}
+
+  <!-- Center Workstation Area (switches between views) -->
+  <main class="workstation view-workstation" id="cockpit-center-stage">
+    {% include "partials/cockpit_workstation.html" %}
+    {% include "partials/cockpit_approvals.html" %}
+    {% include "partials/cockpit_runs.html" %}
+    {% include "partials/cockpit_memory.html" %}
+  </main>
+
+  <!-- Right Inspector Area (switches between view inspectors) -->
+  <aside class="inspector inspector-workstation" id="cockpit-inspector-stage">
+    {% include "partials/cockpit_inspectors.html" %}
   </aside>
-
-  <section class="workspace">
-    {% if focused_project %}
-      <div class="kpi-strip">
-        <div class="kpi-tile">
-          <span class="kpi-label">Primary Checkout</span>
-          <div class="kpi-value">
-            {% if briefing and briefing.git.available %}
-              <code>{{ briefing.git.branch }}</code>
-              {% if briefing.git.is_dirty %}
-                <span class="tag warn">Dirty</span>
-              {% else %}
-                <span class="tag active">Clean</span>
-              {% endif %}
-            {% else %}
-              <code>{{ focused_project.default_branch }}</code>
-            {% endif %}
-          </div>
-        </div>
-
-        <div class="kpi-tile">
-          <span class="kpi-label">Work Items</span>
-          <div class="kpi-value">
-            <strong>{{ work_items | length }}</strong>
-            <span class="muted">({{ active_worktrees_count or 0 }} worktrees)</span>
-          </div>
-        </div>
-
-        <div class="kpi-tile {% if pending_approvals_count %}kpi-alert{% endif %}">
-          <span class="kpi-label">Approval Gate</span>
-          <div class="kpi-value">
-            <strong>{{ pending_approvals_count or 0 }}</strong>
-            <span class="muted">pending review</span>
-          </div>
-        </div>
-
-        <div class="kpi-tile">
-          <span class="kpi-label">Tasks &amp; Runs</span>
-          <div class="kpi-value">
-            <strong>{{ open_tasks_count or 0 }}</strong> <span class="muted">open</span>
-            {% if active_runs_count %}
-              <span class="tag status-running">{{ active_runs_count }} active</span>
-            {% endif %}
-          </div>
-        </div>
-      </div>
-
-      <section id="briefing-panel" class="card">
-        {% include "partials/briefing.html" %}
-      </section>
-
-      <section id="work-items-panel" class="card">
-        {% include "partials/work_items.html" %}
-      </section>
-
-      <div class="two-col">
-        <section id="approvals-panel" class="card">
-          {% include "partials/approvals.html" %}
-        </section>
-
-        <section id="runs-panel" class="card">
-          {% include "partials/runs.html" %}
-        </section>
-      </div>
-    {% else %}
-      <section class="card empty-hero">
-        <div class="hero-icon">&#9670;</div>
-        <h2>Welcome to Tessella</h2>
-        <p>Register a local Git repository on the left to restore project context, isolate coding branches in Git worktrees, and run Antigravity or Hermes safely behind human approval gates.</p>
-      </section>
-    {% endif %}
-  </section>
 </div>
+
+<!-- Modal: Register New Project -->
+<div id="add-project-modal" class="cockpit-modal-backdrop hidden" onclick="window.closeAddProjectModal();">
+  <div class="cockpit-modal-card" onclick="event.stopPropagation();">
+    <div class="cockpit-modal-header">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span style="color: var(--indigo);">&#128193;</span>
+        <h3>Register Local Git Repository</h3>
+      </div>
+      <button type="button" class="btn-ghost" onclick="window.closeAddProjectModal();" style="padding: 2px 6px;">&times;</button>
+    </div>
+    <form method="post" action="/projects" style="margin: 0;">
+      <div class="cockpit-modal-body">
+        <label style="display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted);">
+          PROJECT NAME
+          <input type="text" name="name" required placeholder="ExpenseSplitter" style="padding: 7px 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 5px; color: var(--text); font-size: var(--fs-sm);" />
+        </label>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+          <label style="display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted);">
+            CLI ALIAS
+            <input type="text" name="alias" placeholder="expenses" style="padding: 7px 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 5px; color: var(--text); font-size: var(--fs-sm);" />
+          </label>
+          <label style="display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted);">
+            DEFAULT BRANCH
+            <input type="text" name="default_branch" value="main" style="padding: 7px 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 5px; color: var(--text); font-size: var(--fs-sm);" />
+          </label>
+        </div>
+        <label style="display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted);">
+          REPOSITORY PATH
+          <input type="text" name="repo_path" required placeholder="$CODE_ROOT/ExpenseSplitter" style="padding: 7px 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 5px; color: var(--text); font-size: var(--fs-sm);" />
+        </label>
+        <label style="display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted);">
+          OBSIDIAN VAULT SUBFOLDER
+          <input type="text" name="obsidian_path" placeholder="Projects/expense-splitter" style="padding: 7px 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 5px; color: var(--text); font-size: var(--fs-sm);" />
+        </label>
+        <label style="display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted);">
+          TEST COMMAND (OPTIONAL)
+          <input type="text" name="test_command" placeholder="uv run pytest" style="padding: 7px 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 5px; color: var(--text); font-size: var(--fs-sm);" />
+        </label>
+        <label style="display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted);">
+          AGENT ADAPTER
+          <select name="preferred_adapter" style="padding: 7px 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 5px; color: var(--text); font-size: var(--fs-sm);">
+            <option value="antigravity" selected>Antigravity (agy)</option>
+            <option value="hermes">Hermes CLI</option>
+            <option value="claude_code">Claude Code</option>
+            <option value="noop">Noop (Test)</option>
+          </select>
+        </label>
+        <label style="display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); cursor: pointer;">
+          <input type="checkbox" name="focus" value="true" checked />
+          <span>Focus workspace immediately</span>
+        </label>
+      </div>
+      <div class="cockpit-modal-footer">
+        <button type="button" class="btn-ghost" onclick="window.closeAddProjectModal();">Cancel</button>
+        <button type="submit" class="btn-primary" style="padding: 7px 14px;">Register Project</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: New Work Item Intake -->
+<div id="add-work-item-modal" class="cockpit-modal-backdrop hidden" onclick="window.closeAddWorkItemModal();">
+  <div class="cockpit-modal-card" onclick="event.stopPropagation();">
+    <div class="cockpit-modal-header">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span style="color: var(--cyan);">&#10024;</span>
+        <h3>New Work Item Intake</h3>
+      </div>
+      <button type="button" class="btn-ghost" onclick="window.closeAddWorkItemModal();" style="padding: 2px 6px;">&times;</button>
+    </div>
+    <form method="post" action="/work-items" style="margin: 0;">
+      {% if focused_project %}
+      <input type="hidden" name="project_id" value="{{ focused_project.id }}" />
+      {% endif %}
+      <div class="cockpit-modal-body">
+        <label style="display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted);">
+          TITLE &amp; GOAL
+          <input type="text" name="title" required placeholder="e.g. Implement multi-currency conversion with offline cached rates" style="padding: 7px 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 5px; color: var(--text); font-size: var(--fs-sm);" />
+        </label>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+          <label style="display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted);">
+            KIND
+            <select name="kind" style="padding: 7px 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 5px; color: var(--text); font-size: var(--fs-sm);">
+              <option value="feature" selected>Feature</option>
+              <option value="bug">Bug Fix</option>
+              <option value="refactor">Refactor</option>
+              <option value="research">Research (read-only)</option>
+              <option value="docs">Docs (read-only)</option>
+            </select>
+          </label>
+          <label style="display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted);">
+            WORKSPACE
+            <input type="text" value="{% if focused_project %}{{ focused_project.name }}{% else %}Default{% endif %}" readonly style="padding: 7px 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 5px; color: var(--muted); font-size: var(--fs-sm);" />
+          </label>
+        </div>
+        <label style="display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted);">
+          CLIENT SPECIFICATION &amp; ACCEPTANCE CRITERIA
+          <textarea name="description" rows="4" placeholder="Detail the business requirements, edge cases, and deterministic verification criteria..." style="padding: 7px 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 5px; color: var(--text); font-size: var(--fs-sm); resize: vertical;"></textarea>
+        </label>
+        <label style="display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); cursor: pointer;">
+          <input type="checkbox" name="pre_plan" value="true" checked />
+          <span>Generate Step-by-Step Plan immediately (Starts in PLANNING mode)</span>
+        </label>
+      </div>
+      <div class="cockpit-modal-footer">
+        <button type="button" class="btn-ghost" onclick="window.closeAddWorkItemModal();">Cancel</button>
+        <button type="submit" class="btn-primary" style="padding: 7px 14px; background: var(--cyan); color: #000; font-weight: 700;">Create Work Item</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Run Inspector & Full Event Trace -->
+<div id="run-inspector-modal" class="cockpit-modal-backdrop hidden" onclick="window.closeRunInspectorModal();">
+  <div class="cockpit-modal-card" style="max-width: 980px; width: 95vw; max-height: 90vh; overflow-y: auto; padding: 20px; box-sizing: border-box;" onclick="event.stopPropagation();">
+    <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 12px;">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span style="color: var(--cyan); font-size: var(--fs-base);">&#9889;</span>
+        <h3 style="margin: 0; font-size: var(--fs-md); font-weight: 700;">Agent Run &amp; Trace Inspector</h3>
+      </div>
+      <button type="button" class="btn-ghost" onclick="window.closeRunInspectorModal();" style="font-size: var(--fs-lg); padding: 0 8px; line-height: 1; cursor: pointer;">&times;</button>
+    </div>
+    <div id="runs-panel">
+      <!-- Dynamically populated with partials/run_inspector.html via hx-get="/runs/{id}/inspect" -->
+      <div style="text-align: center; padding: 32px; color: var(--muted); font-size: var(--fs-base);">Select a run to view trace events and OTel spans.</div>
+    </div>
+  </div>
+</div>
+
+<!-- Dynamic Navigation, Dropdowns & Modals Script -->
+<script>
+  (function() {
+    // 1. Cockpit Primary View Switcher
+    window.switchCockpitView = function(viewName) {
+      document.querySelectorAll('.cockpit-left-rail .nav-item').forEach(function(btn) {
+        btn.classList.toggle('active', btn.getAttribute('data-view') === viewName);
+      });
+      document.querySelectorAll('.cockpit-view-panel').forEach(function(panel) {
+        panel.style.display = (panel.getAttribute('data-view') === viewName) ? 'block' : 'none';
+      });
+      document.querySelectorAll('.cockpit-inspector-panel').forEach(function(panel) {
+        panel.style.display = (panel.getAttribute('data-view') === viewName) ? 'block' : 'none';
+      });
+      var centerStage = document.getElementById('cockpit-center-stage');
+      if (centerStage) {
+        centerStage.className = 'workstation view-' + viewName;
+      }
+      var inspectorStage = document.getElementById('cockpit-inspector-stage');
+      if (inspectorStage) {
+        inspectorStage.className = 'inspector inspector-' + viewName;
+      }
+      try {
+        sessionStorage.setItem('tessella-cockpit-view', viewName);
+        if (history.replaceState) {
+          history.replaceState(null, null, '#' + viewName);
+        }
+      } catch (e) {}
+    };
+
+    // 2. Workstation Lifecycle Filter Switcher
+    window.switchWorkstationFilter = function(filterName) {
+      document.querySelectorAll('.filter-bar button').forEach(function(b) {
+        b.classList.toggle('selected', b.getAttribute('data-filter') === filterName);
+      });
+      document.querySelectorAll('.workstation-filter-panel').forEach(function(p) {
+        p.style.display = (p.getAttribute('data-filter') === filterName) ? 'block' : 'none';
+      });
+    };
+
+    // 3. Approval Gate Subtabs & Items
+    window.switchGateSubtab = function(btn, subtab) {
+      btn.parentElement.querySelectorAll('button').forEach(function(b) { b.classList.remove('active'); });
+      btn.classList.add('active');
+      var firstVisible = null;
+      document.querySelectorAll('.gate-queue button[data-gate-id]').forEach(function(item) {
+        var type = item.getAttribute('data-proposal-type') || '';
+        var status = item.getAttribute('data-status') || '';
+        var show = true;
+        if (subtab === 'all') show = status === 'PENDING';
+        else if (subtab === 'plans') show = type === 'propose_plan';
+        else if (subtab === 'vault') show = type.indexOf('obsidian') !== -1;
+        else if (subtab === 'history') show = status !== 'PENDING';
+        item.style.display = show ? '' : 'none';
+        if (show && !firstVisible) firstVisible = item;
+      });
+      var emptyMsg = document.getElementById('gate-pending-empty');
+      if (emptyMsg) emptyMsg.style.display = (subtab === 'all') ? '' : 'none';
+      if (firstVisible) window.selectGateItem(firstVisible.getAttribute('data-gate-id'));
+    };
+
+    window.selectGateItem = function(gateId) {
+      document.querySelectorAll('.gate-queue button[data-gate-id]').forEach(function(b) {
+        b.classList.toggle('selected', b.getAttribute('data-gate-id') === String(gateId));
+      });
+      document.querySelectorAll('.gate-detail').forEach(function(d) {
+        d.style.display = (d.id === 'gate-detail-' + gateId) ? 'block' : 'none';
+      });
+    };
+
+    window.selectMemoryNote = function(path) {
+      document.querySelectorAll('.memory-note-reader').forEach(function(r) {
+        r.style.display = (r.getAttribute('data-note-path') === path) ? '' : 'none';
+      });
+      var h = document.querySelector('#inspector-memory .inspector-head h2');
+      var sel = document.querySelector('.memory-note-reader[data-note-path="' + path.replace(/"/g, '\\"') + '"] h2');
+      if (h && sel) h.textContent = sel.textContent;
+      window.switchCockpitView('memory');
+    };
+
+    // 4. Runs Subtabs
+    window.switchRunsSubtab = function(btn, subtab) {
+      btn.parentElement.querySelectorAll('button').forEach(function(b) { b.classList.remove('active'); });
+      btn.classList.add('active');
+      var exp = document.getElementById('runs-panel-explorer');
+      var evl = document.getElementById('runs-panel-eval');
+      if (subtab === 'eval') {
+        if (exp) exp.style.display = 'none';
+        if (evl) evl.style.display = 'block';
+      } else {
+        if (exp) exp.style.display = 'block';
+        if (evl) evl.style.display = 'none';
+      }
+    };
+
+    // 5. Memory Subtabs
+    window.switchMemorySubtab = function(btn, subtab) {
+      btn.parentElement.querySelectorAll('button').forEach(function(b) { b.classList.remove('active'); });
+      btn.classList.add('active');
+      var adr = document.getElementById('memory-grid-adrs');
+      var epi = document.getElementById('memory-grid-episodes');
+      if (adr) adr.style.display = (subtab === 'adrs') ? 'grid' : 'none';
+      if (epi) epi.style.display = (subtab === 'episodes') ? 'grid' : 'none';
+    };
+
+    // 6. Project Switcher Dropdown
+    window.toggleProjectSwitcher = function(e) {
+      if (e) e.stopPropagation();
+      var dd = document.getElementById('project-switcher-dropdown');
+      if (dd) {
+        var isOpen = !dd.classList.contains('hidden');
+        window.closeAllPopups();
+        if (!isOpen) {
+          dd.classList.remove('hidden');
+          var btn = document.getElementById('project-select-btn');
+          if (btn) btn.setAttribute('aria-expanded', 'true');
+        }
+      }
+    };
+
+    window.closeProjectSwitcher = function() {
+      var dd = document.getElementById('project-switcher-dropdown');
+      if (dd) dd.classList.add('hidden');
+      var btn = document.getElementById('project-select-btn');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+    };
+
+    // 7. Inspector More Actions Dropdown (3 dots button)
+    window.toggleInspectorMoreMenu = function(e) {
+      if (e) e.stopPropagation();
+      var dd = document.getElementById('inspector-more-dropdown');
+      if (dd) {
+        var isOpen = !dd.classList.contains('hidden');
+        window.closeAllPopups();
+        if (!isOpen) {
+          dd.classList.remove('hidden');
+        }
+      }
+    };
+
+    window.closeInspectorDropdown = function() {
+      var dd = document.getElementById('inspector-more-dropdown');
+      if (dd) dd.classList.add('hidden');
+    };
+
+    // 8. Archive Dialog Handlers
+    window.toggleArchiveDialog = function(e) {
+      if (e) e.stopPropagation();
+      window.closeAllPopups();
+      var m = document.getElementById('cockpit-archive-modal');
+      if (m) m.classList.remove('hidden');
+    };
+
+    window.closeArchiveModal = function() {
+      var m = document.getElementById('cockpit-archive-modal');
+      if (m) m.classList.add('hidden');
+    };
+
+    window.executeArchiveAction = async function() {
+      var selected = document.querySelector('input[name="archive_action"]:checked');
+      var val = selected ? selected.value : 'worktree';
+      var modal = document.getElementById('cockpit-archive-modal');
+      var data = modal ? modal.dataset : {};
+      var warn = function(msg) { if (window.showToast) showToast(msg, 'warn'); };
+      var postJson = function(url) {
+        return fetch(url, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+          body: '{}'
+        });
+      };
+      var failMsg = async function(resp) {
+        try { var j = await resp.json(); return j.detail || j.error || j.message || ('HTTP ' + resp.status); }
+        catch (e) { return 'HTTP ' + resp.status; }
+      };
+      if (val === 'worktree') {
+        if (!data.archiveWorkItemId) { warn('No work item with an active worktree to archive.'); return; }
+        window.closeArchiveModal();
+        try {
+          var r = await postJson('/work-items/' + data.archiveWorkItemId + '/archive-worktree');
+          if (r.ok) {
+            if (window.showToast) showToast('Worktree for work item #' + data.archiveWorkItemId + ' archived (' + (data.archiveBranch || 'branch') + ').', 'success');
+            setTimeout(function() { window.location.reload(); }, 900);
+          } else { warn('Archive failed: ' + await failMsg(r)); }
+        } catch (e) { warn('Archive request failed: ' + e); }
+      } else if (val === 'episode') {
+        if (!data.handoffWorkItemId) { warn('No work item selected to hand off.'); return; }
+        window.closeArchiveModal();
+        try {
+          var r2 = await postJson('/work-items/' + data.handoffWorkItemId + '/handoff');
+          if (r2.ok) {
+            if (window.showToast) showToast('Handoff note proposed for work item #' + data.handoffWorkItemId + '. Review it in the approval gate.', 'success');
+            setTimeout(function() { window.location.reload(); }, 900);
+          } else { warn('Handoff failed: ' + await failMsg(r2)); }
+        } catch (e) { warn('Handoff request failed: ' + e); }
+      } else {
+        if (!data.latestRunId) { warn('No run available to export traces for.'); return; }
+        window.closeArchiveModal();
+        window.location.href = '/runs/' + data.latestRunId + '/spans.json';
+      }
+    };
+
+    // 9. Add Project Modal
+    window.toggleAddProjectModal = function(e) {
+      if (e) e.stopPropagation();
+      window.closeAllPopups();
+      var m = document.getElementById('add-project-modal');
+      if (m) m.classList.remove('hidden');
+    };
+
+    window.closeAddProjectModal = function() {
+      var m = document.getElementById('add-project-modal');
+      if (m) m.classList.add('hidden');
+    };
+
+    // 10. Add Work Item Modal
+    window.toggleAddWorkItemModal = function(e) {
+      if (e) e.stopPropagation();
+      window.closeAllPopups();
+      var m = document.getElementById('add-work-item-modal');
+      if (m) m.classList.remove('hidden');
+    };
+
+    window.closeAddWorkItemModal = function() {
+      var m = document.getElementById('add-work-item-modal');
+      if (m) m.classList.add('hidden');
+    };
+
+    // 10b. Run Inspector Modal
+    window.openRunInspectorModal = function() {
+      window.closeAllPopups();
+      var m = document.getElementById('run-inspector-modal');
+      if (m) m.classList.remove('hidden');
+    };
+
+    window.closeRunInspectorModal = function() {
+      var m = document.getElementById('run-inspector-modal');
+      if (m) m.classList.add('hidden');
+    };
+
+    // 11. Close Popups on Outside Click
+    window.closeAllPopups = function() {
+      window.closeProjectSwitcher();
+      window.closeInspectorDropdown();
+    };
+
+    document.addEventListener('click', function(e) {
+      if (e.target && e.target.closest && e.target.closest('[data-force-close-inspector]')) {
+        window.closeRunInspectorModal();
+      }
+      window.closeAllPopups();
+    });
+
+    document.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape') {
+        window.closeRunInspectorModal();
+        window.closeAddProjectModal();
+        window.closeAddWorkItemModal();
+        if (window.closeArchiveModal) window.closeArchiveModal();
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'n' || e.key === 'N')) {
+        e.preventDefault();
+        window.toggleAddWorkItemModal(e);
+      }
+    });
+
+    window.triggerExportTraces = function() {
+      window.closeInspectorDropdown();
+      var btn = document.getElementById('export-traces-btn');
+      var runId = btn ? btn.getAttribute('data-latest-run-id') : '';
+      if (!runId) {
+        if (window.showToast) showToast('No runs yet, so there are no traces to export.', 'warn');
+        return;
+      }
+      window.location.href = '/runs/' + runId + '/spans.json';
+    };
+
+    // Work-item flow: expand/collapse a card, optionally forcing it open and scrolling to it
+    window.openWorkItemCard = function(id, forceOpen, focusDiff, section) {
+      if (window.switchCockpitView) window.switchCockpitView('workstation');
+      var card = document.getElementById('wi-card-' + id);
+      var panel0 = card && card.closest ? card.closest('.workstation-filter-panel') : null;
+      if (window.switchWorkstationFilter) window.switchWorkstationFilter(panel0 ? panel0.getAttribute('data-filter') : 'All');
+      if (!card) return;
+      var body = card.querySelector('.wf-card-body');
+      var head = card.querySelector('.wf-card-head');
+      var open = forceOpen === undefined ? body.hidden : !!forceOpen;
+      body.hidden = !open;
+      card.classList.toggle('open', open);
+      if (head) {
+        head.setAttribute('aria-expanded', open ? 'true' : 'false');
+        var tgl = head.querySelector('.wf-toggle');
+        if (tgl) tgl.innerHTML = open ? tgl.getAttribute('data-label-open') : tgl.getAttribute('data-label-closed');
+      }
+      var secName = focusDiff ? 'changes' : section;
+      var sec = open && secName ? card.querySelector('details.wf-sec[data-sec="' + secName + '"]') : null;
+      if (sec) sec.open = true;
+      var panel = open && focusDiff ? card.querySelector('.wf-diff-panel') : null;
+      var target = panel || sec || card;
+      if (open && target.scrollIntoView) target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      if (panel) {
+        panel.classList.remove('flash');
+        void panel.offsetWidth;
+        panel.classList.add('flash');
+        setTimeout(function() { panel.classList.remove('flash'); }, 1800);
+      }
+    };
+
+    // Remember which card sections are open/closed per work item (best effort: storage may be unavailable).
+    (function() {
+      function key(d) { return 'tessella-wi-sec-' + d.getAttribute('data-wi') + '-' + d.getAttribute('data-sec'); }
+      function restore() {
+        document.querySelectorAll('details.wf-sec[data-sec]').forEach(function(d) {
+          try {
+            var v = localStorage.getItem(key(d));
+            if (v === '1') d.open = true; else if (v === '0') d.open = false;
+          } catch (e) {}
+        });
+      }
+      document.addEventListener('toggle', function(ev) {
+        var d = ev.target;
+        if (!d || !d.matches || !d.matches('details.wf-sec[data-sec]')) return;
+        try { localStorage.setItem(key(d), d.open ? '1' : '0'); } catch (e) {}
+      }, true);
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restore); else restore();
+    })();
+
+    // Two-click confirmation for risky human actions (no confirm() dialogs): the first click arms the button.
+    document.addEventListener('click', function(ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest('[data-confirm-click]') : null;
+      if (!btn) return;
+      if (btn.getAttribute('data-armed') === '1') {
+        clearTimeout(btn._armTimer);
+        return; // second click: let the form submit
+      }
+      ev.preventDefault();
+      ev.stopPropagation();
+      var original = btn.textContent;
+      btn.setAttribute('data-armed', '1');
+      btn.classList.add('armed');
+      btn.textContent = btn.getAttribute('data-confirm-click') || 'Click again to confirm';
+      btn._armTimer = setTimeout(function() {
+        btn.removeAttribute('data-armed');
+        btn.classList.remove('armed');
+        btn.textContent = original;
+      }, 5000);
+    }, true);
+
+    // Approvals posted from the inspector / Approval Gate return to the view the user was on
+    document.addEventListener('submit', function(ev) {
+      var form = ev.target;
+      if (!form || !form.hasAttribute || !form.hasAttribute('data-return-dynamic')) return;
+      var active = document.querySelector('.cockpit-left-rail .nav-item.active');
+      var view = (active && active.getAttribute('data-view')) || 'workstation';
+      var wi = form.getAttribute('data-wi');
+      var url = '/?view=' + encodeURIComponent(view) + (wi && view === 'workstation' ? '&wi=' + encodeURIComponent(wi) : '');
+      var rt = form.querySelector('input[name="return_to"]');
+      if (rt) rt.value = url;
+      var submitter = ev.submitter;
+      var rejected = (submitter && (submitter.getAttribute('formaction') || '').indexOf('/reject') !== -1) ||
+                     form.getAttribute('data-verb') === 'rejected';
+      var toast = form.querySelector('input[name="toast"]');
+      if (toast) toast.value = 'Approval #' + form.getAttribute('data-ap') + (rejected ? ' rejected' : ' approved');
+    }, true);
+
+    // On Load: Restore previous view, or honor ?view= / ?wi= / ?toast= from a stay-in-place redirect
+    window.addEventListener('DOMContentLoaded', function() {
+      var params = new URLSearchParams(location.search);
+      var qView = params.get('view');
+      var qWi = params.get('wi');
+      var qToast = params.get('toast');
+      var views = ['workstation', 'approvals', 'runs', 'memory'];
+      var hash = location.hash.replace('#', '');
+      var initialView = (qView && views.indexOf(qView) !== -1) ? qView : (hash || sessionStorage.getItem('tessella-cockpit-view') || 'workstation');
+      if (views.indexOf(initialView) !== -1) {
+        window.switchCockpitView(initialView);
+      }
+      if (qWi && /^\d+$/.test(qWi) && initialView === 'workstation') {
+        window.openWorkItemCard(qWi, true);
+      }
+      var qKind = params.get('tk');
+      if (qToast && window.showToast) showToast(qToast.slice(0, 700), (qKind === 'warn' || qKind === 'error') ? qKind : 'success');
+      if (qView || qWi || qToast) {
+        try { history.replaceState(null, '', '/#' + initialView); } catch (e) {}
+      }
+    });
+  })();
+</script>
 {% endblock %}

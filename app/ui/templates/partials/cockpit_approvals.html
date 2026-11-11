@@ -1,0 +1,127 @@
+<!-- Tessella Approval Gate View (Faithful Port of React Cockpit Prototype) -->
+{% set pending_list = approvals | selectattr('status', 'equalto', 'PENDING') | list %}
+<section id="cockpit-view-approvals" class="cockpit-view-panel" data-view="approvals" style="display: none;">
+  <div class="page-heading view-heading">
+    <div>
+      <span class="eyebrow amber-text">HUMAN-IN-THE-LOOP GOVERNANCE</span>
+      <h1>Human Approval Gate Queue</h1>
+      <p>Review deterministic proposals before local side effects execute.</p>
+    </div>
+    <span class="security-chip">
+      <svg aria-hidden="true" class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      All writes human-gated
+    </span>
+  </div>
+
+  <div class="subtab-bar gate-tabs">
+    <button type="button" class="active" onclick="switchGateSubtab(this, 'all')">Pending ({{ pending_list | length }})</button>
+    <button type="button" onclick="switchGateSubtab(this, 'plans')">Implementation Plans</button>
+    <button type="button" onclick="switchGateSubtab(this, 'vault')">Obsidian Vault Writes</button>
+    <button type="button" onclick="switchGateSubtab(this, 'history')">Decided History</button>
+  </div>
+
+  <div class="gate-master-detail">
+    <!-- Master Queue Column -->
+    <div class="gate-queue">
+      {% if approvals %}
+        {% for ap in approvals %}
+        <button type="button" class="{% if pending_list and ap.id == pending_list[0].id %}selected{% endif %}"{% if ap.status != 'PENDING' %} style="display: none;"{% endif %} data-gate-id="{{ ap.id }}" data-proposal-type="{{ ap.proposal_type }}" data-status="{{ ap.status }}" onclick="selectGateItem('{{ ap.id }}')">
+          <span class="queue-icon {% if ap.proposal_type == 'propose_plan' %}amber{% elif 'obsidian' in ap.proposal_type %}violet{% else %}cyan{% endif %}">
+            {% if ap.proposal_type == 'propose_plan' %}
+            <svg aria-hidden="true" class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            {% else %}
+            <svg aria-hidden="true" class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+            {% endif %}
+          </span>
+          <div>
+            <small>{{ ap.proposal_type }}{% if ap.run_id %} &middot; Run #{{ ap.run_id }}{% endif %}{% if 'obsidian' in ap.proposal_type %} &middot; {{ note_origin_label(ap) }}{% endif %}</small>
+            <strong>{{ ap.payload.title or ap.payload.rel_path or ('Gate #' ~ ap.id) }}</strong>
+            <code>{{ ap.status }}</code>
+          </div>
+          <span class="queue-age">#{{ ap.id }}</span>
+        </button>
+        {% endfor %}
+        {% if not pending_list %}
+        <div id="gate-pending-empty" class="empty-state" style="padding: 18px; font-size: var(--fs-base); color: var(--muted);">No pending approvals. See Decided History for past decisions.</div>
+        {% endif %}
+      {% else %}
+        <div class="empty-state" style="padding: 18px; font-size: var(--fs-base); color: var(--muted);">No approval proposals yet. Agents propose; you decide here.</div>
+      {% endif %}
+    </div>
+
+    <!-- Detail Column -->
+    {% if approvals %}
+      {% for ap in approvals %}
+      <article class="gate-detail" id="gate-detail-{{ ap.id }}" style="{% if not (pending_list and ap.id == pending_list[0].id) %}display: none;{% endif %}">
+        <header>
+          <div>
+            <span class="ticket-status {% if ap.status == 'PENDING' %}amber{% elif ap.status == 'APPROVED' %}emerald{% else %}rose{% endif %}">{{ ap.status }} GATE</span>
+            <h2>{{ ap.payload.title or ap.payload.rel_path or (ap.proposal_type ~ ' #' ~ ap.id) }}</h2>
+          </div>
+          <code>Gate #{{ ap.id }}</code>
+        </header>
+
+        <div class="gate-security">
+          {% if ap.run_id %}
+          <span>
+            <svg aria-hidden="true" class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
+            Source Run <b>#{{ ap.run_id }}</b>
+          </span>
+          {% endif %}
+          <span>
+            <svg aria-hidden="true" class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            {{ ap.proposal_type }}
+          </span>
+        </div>
+
+        {% if ap.payload.rel_path %}
+        <div class="gate-path">
+          <svg aria-hidden="true" class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <code>{{ ap.payload.rel_path }}</code>
+        </div>
+        {% endif %}
+
+        {% if ap.diff %}
+        <div class="unified-diff">
+          <div>
+            <span>UNIFIED DIFF PREVIEW</span>
+          </div>
+          <pre>{{ ap.diff }}</pre>
+        </div>
+        {% else %}
+        <div style="margin: 12px 0;">
+          {% include "partials/proposal_readable.html" %}
+        </div>
+        {% endif %}
+
+        {% if ap.status != 'PENDING' %}
+        <div class="gate-decided" style="margin-top: 14px; font-size: var(--fs-base); color: var(--muted);">
+          <strong style="color: {% if ap.status == 'APPROVED' %}var(--emerald){% else %}var(--rose){% endif %};">{{ ap.status | title }}</strong>
+          {% if ap.decided_at %}&middot; decided {{ ap.decided_at[:16] | replace('T', ' ') }}{% endif %}
+          {% if ap.reviewer_note %}<p style="margin: 6px 0 0; color: var(--text);">Reviewer note: {{ ap.reviewer_note }}</p>{% endif %}
+        </div>
+        {% else %}
+        <form method="post" action="/approvals/{{ ap.id }}/approve" style="margin-top: 14px;" data-return-dynamic data-ap="{{ ap.id }}" data-wi="{{ ap.work_item_id or '' }}">
+          <input type="hidden" name="return_to" value="/?view=approvals" /><input type="hidden" name="toast" value="" />
+          <label class="review-note">
+            <span>REVIEWER NOTE</span>
+            <textarea name="reviewer_note" placeholder="Optional audit note..."></textarea>
+          </label>
+
+          <footer class="gate-form-actions">
+            <button type="submit" formaction="/approvals/{{ ap.id }}/reject" class="reject-action">
+              <svg aria-hidden="true" class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              Reject
+            </button>
+            <button type="submit" class="emerald-action">
+              <svg aria-hidden="true" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+              Approve &amp; Execute
+            </button>
+          </footer>
+        </form>
+        {% endif %}
+      </article>
+      {% endfor %}
+    {% endif %}
+  </div>
+</section>

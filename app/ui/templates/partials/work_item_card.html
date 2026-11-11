@@ -1,0 +1,142 @@
+{# Expandable work-item card used in the All tab. Expects wi + dashboard context.
+   Collapsed: header + stepper + one-line status + next action. Expanded: collapsible sections
+   (Steps, Changes, Tests, Documentation, Agent tools, Danger zone). Every form here is a plain POST
+   that returns to /?view=workstation&wi=<id> (no hx-* swaps). #}
+{% set _tone = 'cyan' if wi.status == 'PLANNING' else ('amber' if wi.status == 'BLOCKED_ON_USER' else ('indigo' if wi.status == 'IN_PROGRESS' else ('emerald' if wi.status in ('READY_FOR_REVIEW', 'DONE') else 'muted'))) %}
+<article class="wf-card tone-{{ _tone }}" id="wi-card-{{ wi.id }}" data-wi="{{ wi.id }}">
+  <button type="button" class="wf-card-head" aria-expanded="false" onclick="window.openWorkItemCard && openWorkItemCard({{ wi.id }})">
+    <span class="ticket-number">#{{ wi.id }}</span>
+    <span class="wf-title">
+      <span class="ticket-status {{ _tone }}">{{ wi.status }}</span>
+      <strong>{{ wi.title }}</strong>
+    </span>
+    <code>{{ wi.branch_name or wi.kind }}</code>
+    <span class="wf-toggle" data-label-closed="Details &#9662;" data-label-open="Hide details &#9652;">Details &#9662;</span>
+  </button>
+  {% set wf_in_card = true %}
+  {% include "partials/work_item_flow.html" %}
+  <div class="wf-card-body" hidden>
+    {% set _wst = wi.status | string %}
+    {% set _sv = wi_steps.get(wi.id) if wi_steps is defined and wi_steps else none %}
+    {% set rev = pr_reviews.get(wi.id) %}
+    {% set _d = wi_docs.get(wi.id) if wi_docs is defined and wi_docs else none %}
+    {% set _back = '/?view=workstation&wi=' ~ wi.id %}
+    {% if wi.description %}<p class="wf-desc">{{ wi.description }}</p>{% endif %}
+
+    {# Steps #}
+    {% set _tasks = wi_tasks.get(wi.id, []) %}
+    {% if _sv and _wst in ('IN_PROGRESS', 'BLOCKED_ON_USER', 'READY_FOR_REVIEW') %}
+    {% set _nfail = _sv.steps | selectattr('state', 'equalto', 'failed') | list | length %}
+    <details class="wf-sec" data-sec="steps" data-wi="{{ wi.id }}"{% if _wst in ('IN_PROGRESS', 'BLOCKED_ON_USER') %} open{% endif %}>
+      <summary><span class="wf-sec-name">Steps</span><span class="wf-sec-sum">{{ _sv.done }} of {{ _sv.total }} done{% if _nfail %} &middot; {{ _nfail }} failed{% endif %}</span></summary>
+      <div class="wf-sec-body">{% include "partials/work_item_steps.html" %}</div>
+    </details>
+    {% elif _tasks %}
+    <details class="wf-sec" data-sec="steps" data-wi="{{ wi.id }}" open>
+      <summary><span class="wf-sec-name">Plan steps</span><span class="wf-sec-sum">{{ _tasks | selectattr('status', 'equalto', 'DONE') | list | length }} of {{ _tasks | length }} done</span></summary>
+      <div class="wf-sec-body">
+        <ul class="wf-tasks">
+          {% for t in _tasks %}<li class="{{ 'done' if t.status == 'DONE' else '' }}"><span>{% if t.status == 'DONE' %}&#10003;{% else %}{{ loop.index }}{% endif %}</span> {{ t.title | truncate(110, true, '...') }} <em>{{ t.status }}</em></li>{% endfor %}
+        </ul>
+      </div>
+    </details>
+    {% endif %}
+
+    {# Changes: changed files, diff with line comments, compact commits, toolbar (no merge buttons) #}
+    {% if rev %}
+    {% set diff_data = rev %}
+    {% set _lines = rev.parsed_branch_diff if (rev.parsed_branch_diff and rev.parsed_branch_diff | length > 0) else rev.parsed_uncommitted_diff %}
+    {% set _adds = (_lines | selectattr('line_type', 'equalto', 'add') | list | length) if _lines else 0 %}
+    {% set _dels = (_lines | selectattr('line_type', 'equalto', 'del') | list | length) if _lines else 0 %}
+    {% set _nfiles = rev.changed_files | length if rev.changed_files else 0 %}
+    {% set _ncommits = rev.commits | length if rev.commits else 0 %}
+    <details class="wf-sec" data-sec="changes" data-wi="{{ wi.id }}"{% if _wst == 'READY_FOR_REVIEW' %} open{% endif %}>
+      <summary><span class="wf-sec-name">Changes</span><span class="wf-sec-sum">{% if _nfiles or _ncommits %}{{ _nfiles }} file{{ '' if _nfiles == 1 else 's' }} &middot; +{{ _adds }} &minus;{{ _dels }} &middot; {{ _ncommits }} commit{{ '' if _ncommits == 1 else 's' }}{% else %}no changes yet{% endif %}{% if rev.comments %} &middot; {{ rev.comments | length }} comment{{ '' if rev.comments | length == 1 else 's' }}{% endif %}{% if rev.has_active_conflict or rev.review.has_potential_conflicts %} &middot; conflicts{% endif %}{% if rev.last_test_result and rev.last_test_result.status != 'setup_error' and not rev.last_test_result.passed %} &middot; tests failed{% endif %}</span></summary>
+      <div class="wf-sec-body">
+        <div class="wf-diff-panel" id="work-item-diff-{{ wi.id }}" data-wi="{{ wi.id }}">
+          {% include "partials/work_item_diff.html" %}
+        </div>
+      </div>
+    </details>
+    {% endif %}
+
+    {# Tests: the command in use + Change form, shown once #}
+    {% if _sv and _sv.test_command is defined %}
+    {% set _tr = rev.last_test_result if rev else none %}
+    <details class="wf-sec" data-sec="tests" data-wi="{{ wi.id }}">
+      <summary><span class="wf-sec-name">Tests</span><span class="wf-sec-sum">{% if _tr and _tr.status == 'setup_error' %}could not run{% elif _tr %}{{ 'passed' if _tr.passed else 'failed' }}{% else %}not run{% endif %} &middot; {% if _sv.test_command %}{{ _sv.test_command }} ({{ _sv.test_source }}){% else %}no test command detected{% endif %}</span></summary>
+      <div class="wf-sec-body"><p class="wf-testline">{% include "partials/work_item_test_cmd.html" %}</p></div>
+    </details>
+    {% endif %}
+
+    {# Documentation #}
+    {% if _d and (_d.pending or _d.auto) %}
+    <details class="wf-sec" data-sec="docs" data-wi="{{ wi.id }}"{% if _d.pending %} open{% endif %}>
+      <summary><span class="wf-sec-name">Documentation</span><span class="wf-sec-sum">{% if _d.pending %}{{ _d.pending | length }} pending{% endif %}{% if _d.pending and _d.auto %} &middot; {% endif %}{% if _d.auto %}{{ _d.auto | length }} note{{ '' if _d.auto | length == 1 else 's' }} updated automatically{% endif %}</span></summary>
+      <div class="wf-sec-body">{% set docs_mode = 'body' %}{% include "partials/work_item_docs.html" %}</div>
+    </details>
+    {% endif %}
+
+    {# Agent tools #}
+    <details class="wf-sec" data-sec="agent" data-wi="{{ wi.id }}">
+      <summary><span class="wf-sec-name">Agent tools</span><span class="wf-sec-sum">review, replan, research, continue with instructions, pinned context</span></summary>
+      <div class="wf-sec-body">
+        {% include "partials/work_item_agent_actions.html" ignore missing with context %}
+        <form method="post" action="/work-items/{{ wi.id }}/continue" class="wf-continue-form inline-action-form">
+          <input type="hidden" name="return_to" value="{{ _back }}" /><input type="hidden" name="toast" value="#{{ wi.id }}: agent continuing with your instructions" />
+          <label for="wf-continue-{{ wi.id }}" class="wf-hint">Continue coding with instructions</label>
+          <textarea id="wf-continue-{{ wi.id }}" name="prompt_text" rows="2" placeholder="Tell the coding agent what to do next (runs in this worktree)..." required></textarea>
+          <button type="submit" class="wf-btn" data-action="continue-with-instructions">Continue coding</button>
+        </form>
+        <div class="wf-pinned" data-pinned-for="{{ wi.id }}">
+          <span class="wf-hint">&#128204; Pinned context:</span>
+          {% for pf in (wi.pinned_files or []) %}
+          <span class="wf-pin"><code>{{ pf }}</code>
+            <form method="post" action="/work-items/{{ wi.id }}/unpin-file" class="inline-action-form">
+              <input type="hidden" name="file_path" value="{{ pf }}" /><input type="hidden" name="return_to" value="{{ _back }}" />
+              <button type="submit" class="wf-btn ghost wf-pinbtn" title="Unpin file" aria-label="Unpin {{ pf }}">&times;</button>
+            </form></span>
+          {% else %}<span class="wf-hint">none (pin 1-3 key files to enrich agent context)</span>{% endfor %}
+          <form method="post" action="/work-items/{{ wi.id }}/pin-file" class="inline-action-form wf-pinform">
+            <input type="hidden" name="return_to" value="{{ _back }}" />
+            <input type="text" name="file_path" placeholder="src/auth.ts" required aria-label="File to pin" />
+            <button type="submit" class="wf-btn" data-action="pin-file">Pin file</button>
+          </form>
+        </div>
+      </div>
+    </details>
+
+    {# Danger zone (closed by default) #}
+    {% set _dirty = rev and rev.review and not rev.review.is_clean %}
+    <details class="wf-sec wf-sec-danger" data-sec="danger" data-wi="{{ wi.id }}">
+      <summary><span class="wf-sec-name">Danger zone</span><span class="wf-sec-sum">abandon or delete this work item</span></summary>
+      <div class="wf-sec-body">
+        <div class="wf-danger" data-danger-zone="{{ wi.id }}">
+          {% if _wst not in ('DONE', 'ABANDONED') %}
+          <form method="post" action="/work-items/{{ wi.id }}/abandon" class="inline-action-form">
+            <input type="hidden" name="actor" value="human" />
+            <input type="hidden" name="return_to" value="/?view=workstation&amp;wi={{ wi.id }}" />
+            {% if _dirty %}<label><input type="checkbox" name="discard_changes" value="1" /> Discard uncommitted changes</label>{% endif %}
+            <button type="submit" class="wf-btn danger" data-action="abandon" data-confirm-click="Click again to abandon" title="Cancels runs, rejects pending approvals, ends the session and removes a clean worktree. The branch is kept.">Abandon</button>
+          </form>
+          {% else %}
+          {% if _wst == 'ABANDONED' %}
+          <form method="post" action="/work-items/{{ wi.id }}/transition" class="inline-action-form">
+            <input type="hidden" name="to_status" value="READY" /><input type="hidden" name="actor" value="human" />
+            <input type="hidden" name="reason" value="Reopened by user" />
+            <input type="hidden" name="return_to" value="/?view=workstation&amp;wi={{ wi.id }}" /><input type="hidden" name="toast" value="#{{ wi.id }} reopened (Ready)" />
+            <button type="submit" class="wf-btn" data-action="reopen">Reopen</button>
+          </form>
+          {% endif %}
+          <form method="post" action="/work-items/{{ wi.id }}/delete" class="inline-action-form">
+            <input type="hidden" name="actor" value="human" />
+            <input type="hidden" name="return_to" value="/?view=workstation&amp;wi={{ wi.id }}" />
+            <button type="submit" class="wf-btn danger" data-action="delete" data-confirm-click="Click again to delete forever">Delete permanently</button>
+            <small>Removes this item with its runs, traces, tasks, approvals, sessions, comments and history from Tessella. The Git branch and your Obsidian notes are kept.</small>
+          </form>
+          {% endif %}
+        </div>
+      </div>
+    </details>
+  </div>
+</article>

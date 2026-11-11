@@ -1,0 +1,143 @@
+<!-- Tessella Runs & Traces View (Faithful Port of React Cockpit Prototype) -->
+<section id="cockpit-view-runs" class="cockpit-view-panel" data-view="runs" style="display: none;">
+  <div class="page-heading view-heading">
+    <div>
+      <span class="eyebrow cyan-text">OBSERVABILITY &amp; EVALUATION</span>
+      <h1>Agent Runs &amp; Traces</h1>
+      <p>Inspect every model action, tool call, guardrail and verification span.</p>
+    </div>
+    {% if runs %}
+    <a href="/runs/{{ runs[0].id }}/spans.json" class="secondary-action" download style="text-decoration: none; display: inline-flex; align-items: center; gap: 6px;">
+      <svg aria-hidden="true" class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+      Export OTLP JSON (Run #{{ runs[0].id }})
+    </a>
+    {% else %}
+    <button type="button" class="secondary-action" disabled title="No runs to export yet">
+      Export OTLP JSON (no runs yet)
+    </button>
+    {% endif %}
+  </div>
+
+  {% set m = run_metrics or {} %}
+  <div class="telemetry-kpis">
+    <div class="telemetry-kpi">
+      <span>Total runs</span>
+      <strong>{{ m.get('total_runs', runs | length) }}</strong>
+      <small>{{ active_runs_count }} active</small>
+    </div>
+    <div class="telemetry-kpi emerald">
+      <span>Success rate</span>
+      <strong>{% if m.get('total_runs') %}{{ '%.1f' | format(m.success_rate * 100) }}%{% else %}&mdash;{% endif %}</strong>
+      <small>{{ m.get('failed_runs', 0) }} failed</small>
+    </div>
+    <div class="telemetry-kpi">
+      <span>p50 / p95 latency</span>
+      <strong>{% if m.get('p50_duration_ms') or m.get('p95_duration_ms') %}{{ '%.1f' | format(m.p50_duration_ms / 1000) }}s / {{ '%.1f' | format(m.p95_duration_ms / 1000) }}s{% else %}&mdash;{% endif %}</strong>
+      <small>completed durations</small>
+    </div>
+    <div class="telemetry-kpi violet">
+      <span>Token usage</span>
+      <strong>{{ m.get('total_prompt_tokens', 0) }} / {{ m.get('total_completion_tokens', 0) }}</strong>
+      <small>input / output</small>
+    </div>
+    <div class="telemetry-kpi emerald">
+      <span>Total cost</span>
+      <strong>${{ '%.2f' | format(m.get('estimated_cost_usd', 0) or 0) }}</strong>
+      <small>Estimated</small>
+    </div>
+  </div>
+
+  <div class="subtab-bar">
+    <button type="button" class="active" onclick="switchRunsSubtab(this, 'explorer')">Live &amp; Recent Runs</button>
+    <button type="button" onclick="switchRunsSubtab(this, 'spans')">OpenTelemetry Span Explorer</button>
+    <button type="button" {% if focused_project %}hx-get="/projects/{{ focused_project.id }}/evals" hx-target="#eval-matrix-panel" {% endif %}onclick="switchRunsSubtab(this, 'eval')">Eval Harness Suite</button>
+  </div>
+
+  <!-- Tab 1 & 2: Runs Explorer and Waterfall -->
+  <div id="runs-panel-explorer" class="runs-explorer">
+    <div class="run-filters">
+      <span>
+        <svg aria-hidden="true" class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+        Filter runs...
+      </span>
+      <button type="button">Adapter: All <svg aria-hidden="true" class="icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m6 9 6 6 6-6"/></svg></button>
+      <button type="button">Mode: All <svg aria-hidden="true" class="icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m6 9 6 6 6-6"/></svg></button>
+      <button type="button">Workflow: All <svg aria-hidden="true" class="icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m6 9 6 6 6-6"/></svg></button>
+    </div>
+
+    <div class="runs-table">
+      <div class="runs-row runs-head">
+        <span>RUN / STATUS</span>
+        <span>WORKFLOW</span>
+        <span>ADAPTER</span>
+        <span>MODE</span>
+        <span>DURATION</span>
+        <span>OUTPUT / TOKENS</span>
+        <span style="text-align: right;">ACTION</span>
+      </div>
+
+      {% if runs %}
+        {% for r in runs %}
+        <div class="runs-row {% if loop.first %}selected{% endif %}">
+          <span>
+            <span class="status-dot {% if r.status in ('QUEUED', 'RUNNING') %}cyan pulse{% elif r.status == 'COMPLETED' %}emerald{% elif r.status in ('FAILED', 'CANCELLED') %}rose{% else %}amber{% endif %}"></span>
+            <strong>Run #{{ r.id }}</strong>
+            <small>{{ r.status }}</small>
+          </span>
+          <code>{{ r.workflow_type }}</code>
+          <code>{{ r.adapter_name }}</code>
+          <span class="mode-tag {% if r.execution_mode == 'READ_ONLY' %}cyan{% else %}amber{% endif %}">{{ r.execution_mode }}</span>
+          <code>{% if r.duration_ms is not none %}{{ "%.2f"|format(r.duration_ms / 1000) }}s{% else %}&mdash;{% endif %}</code>
+          <code>{% set tk = (r.prompt_tokens or 0) + (r.completion_tokens or 0) %}{% if tk %}{{ tk }}{% else %}&mdash;{% endif %}</code>
+          <div style="text-align: right;">
+            <button type="button" class="btn-small btn-secondary" style="font-size: var(--fs-2xs); padding: 2px 7px; color: var(--cyan); border-color: rgba(6, 182, 212, 0.4); border-radius: 4px; cursor: pointer;" hx-get="/runs/{{ r.id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML" onclick="window.openRunInspectorModal()">Inspect</button>
+          </div>
+        </div>
+        {% endfor %}
+      {% else %}
+        <div class="empty-state" style="padding: 18px; font-size: var(--fs-base); color: var(--muted); text-align: center;">No runs yet. Launch one from the Runs panel.</div>
+      {% endif %}
+    </div>
+
+    <!-- Trace Waterfall -->
+    <section class="trace-waterfall">
+      <header>
+        <div>
+          <svg aria-hidden="true" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>OpenTelemetry Execution Waterfall</span>
+          <em>{% if runs %}Run #{{ runs[0].id }} &middot; {{ latest_run_spans | length }} span{{ '' if latest_run_spans | length == 1 else 's' }}{% else %}No run selected{% endif %}</em>
+        </div>
+        <div style="display: flex; gap: 6px; align-items: center;">
+          {% if runs %}
+          <button type="button" class="btn-small btn-secondary" style="font-size: var(--fs-xs); padding: 3px 8px; color: var(--cyan); border-color: rgba(6, 182, 212, 0.4); border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" hx-get="/runs/{{ runs[0].id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML" onclick="window.openRunInspectorModal()">
+            <svg aria-hidden="true" class="icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            Inspect Run #{{ runs[0].id }}
+          </button>
+          <a href="/runs/{{ runs[0].id }}/spans.json" class="secondary-action" style="text-decoration: none;">Export OTLP JSON</a>
+          {% else %}
+          <button type="button" disabled title="No runs to export yet">Export OTLP JSON</button>
+          {% endif %}
+        </div>
+      </header>
+
+      {% set max_ms = (latest_run_spans | map(attribute='duration_ms') | select | list | max) if (latest_run_spans | map(attribute='duration_ms') | select | list) else 0 %}
+      {% for s in latest_run_spans %}
+      <div class="trace-span {% if s.status_code == 'ERROR' %}rose{% elif s.parent_span_id %}cyan{% else %}emerald{% endif %}">
+        <code>{% if s.parent_span_id %}&boxvr;&HorizontalLine; {% endif %}{{ s.name }}</code>
+        <span>{{ s.kind }} &middot; {{ s.status_code }}</span>
+        <div><i style="width: {{ ((s.duration_ms or 0) / max_ms * 100) | round | int if max_ms else 0 }}%;"></i></div>
+        <strong>{{ s.duration_ms if s.duration_ms is not none else '—' }}ms</strong>
+      </div>
+      {% else %}
+      <div class="empty-state" style="padding: 14px; font-size: var(--fs-base); color: var(--muted);">No spans recorded for the latest run.</div>
+      {% endfor %}
+    </section>
+  </div>
+
+  <!-- Tab 3: Eval Matrix (loaded via hx-get on subtab click) -->
+  <div id="runs-panel-eval" class="eval-matrix" style="display: none;">
+    <div id="eval-matrix-panel">
+      <div class="empty-state" style="padding: 14px; font-size: var(--fs-base); color: var(--muted);">{% if focused_project %}Loading eval results...{% else %}Select a project to view eval results.{% endif %}</div>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,31 @@
+{# Agentic actions for one work item. Expects `wi`. All actions enqueue READ_ONLY runs or create PENDING proposals. #}
+<div class="agent-actions" id="agent-actions-{{ wi.id }}" style="display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin-top: 0.5rem;">
+  {% if wi.worktree_path %}
+  <form method="post" action="/work-items/{{ wi.id }}/agent-review" style="margin: 0;">
+    <input type="hidden" name="return_to" value="/?view=workstation&amp;wi={{ wi.id }}">
+    {% set _rv = pr_reviews.get(wi.id) if pr_reviews is defined and pr_reviews else none %}
+    {% set _nothing = _rv and _rv.review and _rv.review.is_clean and not _rv.review.diff_stat %}
+    <button type="submit" class="secondary-action" data-action="agent-review"{% if _nothing %} disabled aria-disabled="true" title="Nothing to review: the branch has no changes yet"{% else %} title="Enqueue a read-only reviewer run; findings arrive as line comments"{% endif %}>Review diff with agent</button>
+  </form>
+  {% endif %}
+  {% if wi.status | string == 'READY_FOR_REVIEW' %}
+  <form method="post" action="/work-items/{{ wi.id }}/draft-summary" style="margin: 0;">
+    <input type="hidden" name="return_to" value="/?view=workstation&amp;wi={{ wi.id }}">
+    <input type="hidden" name="toast" value="#{{ wi.id }}: change summary requested (agent-written, needs your approval)">
+    <button type="submit" class="secondary-action" data-action="draft-summary" title="Read-only run: the agent proposes an Episodes/...-summary.md note; nothing is written until you approve it">Draft change summary (agent)</button>
+  </form>
+  {% endif %}
+  <form method="post" action="/work-items/{{ wi.id }}/reflect" style="margin: 0;">
+    <input type="hidden" name="return_to" value="/?view=workstation&amp;wi={{ wi.id }}">
+    <button type="submit" class="secondary-action" title="Decide from the latest run and test result; may create a pending replan proposal">Reflect &amp; replan</button>
+  </form>
+  <form method="post" action="/projects/{{ wi.project_id }}/research-fanout" style="margin: 0; display: flex; gap: 0.3rem; align-items: center;">
+    <input type="hidden" name="return_to" value="/?view=workstation&amp;wi={{ wi.id }}">
+    <input type="hidden" name="work_item_id" value="{{ wi.id }}">
+    <input type="text" name="question" placeholder="Research question" required maxlength="500" style="min-width: 10rem;">
+    <select name="n" aria-label="Parallel research runs">
+      <option value="1">1</option><option value="2">2</option><option value="3" selected>3</option>
+    </select>
+    <button type="submit" class="secondary-action">Research fan-out</button>
+  </form>
+</div>

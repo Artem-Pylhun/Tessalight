@@ -126,7 +126,7 @@ index 1111..2222 100644
     assert len(parsed) > 0
 
     # Line 11 should have comment c1 attached
-    matching = [p for p in parsed if p.get("line_no") == 11 and p.get("file_path") == "app/calc.py"]
+    matching = [p for p in parsed if p.get("new_line_no") == 11 and p.get("file_path") == "app/calc.py"]
     assert len(matching) > 0
     assert len(matching[0]["comments"]) == 1
     assert matching[0]["comments"][0].comment_text == "Check for integer overflow"

@@ -3,66 +3,47 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tessella — Project Companion</title>
+  <title>Tessella — Developer Cockpit</title>
+  <link rel="icon" type="image/png" href="/static/favicon.png">
   <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/cockpit.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-logo" aria-hidden="true">&#9670;</div>
-      <div class="brand-text">
-        <h1>Tessella</h1>
-        <span class="subtitle">Project Companion</span>
-      </div>
-      <span class="loopback-pill" title="Bound strictly to 127.0.0.1 loopback">
-        <span class="dot-live"></span> 127.0.0.1
-      </span>
+  <script>
+    (function() {
+      try {
+        if (localStorage.getItem('tessella-theme') === 'light') {
+          document.body.classList.add('light');
+        }
+      } catch (e) {}
+      window.toggleTessellaTheme = function() {
+        var isLight = document.body.classList.toggle('light');
+        var shell = document.getElementById('tessella-app-shell');
+        if (shell) {
+          shell.classList.toggle('light', isLight);
+        }
+        try {
+          localStorage.setItem('tessella-theme', isLight ? 'light' : 'dark');
+        } catch (e) {}
+        if (window.showToast) {
+          showToast(isLight ? 'Switched to Light cockpit theme' : 'Switched to Dark cockpit theme', 'info');
+        }
+      };
+    })();
+  </script>
+
+  {% if projects %}
+  <!-- Headless compatibility tabs strip (visually hidden: top bar removed) -->
+  <nav class="project-tabs-strip" style="display: none !important;" aria-hidden="true">
+    {% for p in projects %}
+    <div class="project-tab {% if focused_project and focused_project.id == p.id %}project-tab-active{% endif %}">
+      <span>{{ p.name }}</span>
     </div>
+    {% endfor %}
+  </nav>
+  {% endif %}
 
-    {% if projects %}
-    <nav class="project-tabs-strip" aria-label="Project Workspaces">
-      {% for p in projects %}
-      <form class="project-tab-form" method="post" action="/projects/{{ p.id }}/focus">
-        <button type="submit" class="project-tab {% if focused_project and focused_project.id == p.id %}project-tab-active{% endif %}" title="{{ p.repo_path }}">
-          <span class="tab-dot {% if focused_project and focused_project.id == p.id %}tab-dot-active{% endif %}"></span>
-          <span class="tab-name">{{ p.name }}</span>
-          {% if p.alias %}<span class="muted" style="font-size: 0.72rem;">({{ p.alias }})</span>{% endif %}
-        </button>
-      </form>
-      {% endfor %}
-    </nav>
-    {% endif %}
-
-    <div class="topbar-actions">
-      {% if focused_project %}
-      <div class="focus-badge">
-        <span class="focus-label">Workspace</span>
-        <strong>{{ focused_project.name }}</strong>
-        <code class="branch-chip">{{ focused_project.default_branch }}</code>
-      </div>
-
-      <form class="adapter-switcher" method="post" action="/projects/{{ focused_project.id }}/adapter" hx-post="/projects/{{ focused_project.id }}/adapter" hx-target="#projects-panel" hx-swap="innerHTML" data-refresh-panels="runs,work-items">
-        <label class="switcher-label" for="top-adapter-select">Agent</label>
-        <select id="top-adapter-select" name="preferred_adapter" data-autosubmit="true" title="Select Coding Agent Adapter">
-          <option value="antigravity" {% if focused_project.preferred_adapter == 'antigravity' %}selected{% endif %}>Antigravity</option>
-          <option value="hermes" {% if focused_project.preferred_adapter == 'hermes' %}selected{% endif %}>Hermes</option>
-          <option value="noop" {% if focused_project.preferred_adapter == 'noop' %}selected{% endif %}>Noop</option>
-        </select>
-        <noscript><button type="submit" class="btn-small">Save</button></noscript>
-      </form>
-      {% else %}
-      <div class="focus-badge muted">No project focused</div>
-      {% endif %}
-
-      {% if focused_project %}
-      <button type="button" class="btn-ghost" hx-get="/projects/{{ focused_project.id }}/client-report" hx-target="#client-report-panel" hx-swap="innerHTML" title="Generate Client Progress &amp; Release Report">&#128203; Client Report</button>
-      {% endif %}
-      <button type="button" class="btn-ghost" onclick="window.toggleCommandPalette &amp;&amp; window.toggleCommandPalette()" title="Open Command Palette (Ctrl+K)">&#9889; <span class="palette-kbd">Ctrl K</span></button>
-      <a href="/" class="btn-ghost" title="Reload workspace">&#8635; Refresh</a>
-    </div>
-  </header>
-
-  <main id="app-root" class="container">
+  <main id="app-root">
     <div id="client-report-panel"></div>
     {% block content %}{% endblock %}
   </main>

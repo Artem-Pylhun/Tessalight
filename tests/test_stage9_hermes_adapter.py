@@ -310,3 +310,63 @@ def test_parse_hermes_tool_call_propose_plan_with_step_id_and_actions() -> None:
     assert "git clone" in prop.payload["steps"][1]["description"]
     assert len(result.assistant_messages) == 1
     assert "Proposed Plan" in result.assistant_messages[0]
+
+
+def test_hermes_adapter_retries_without_resume_on_code_2(tmp_path: Path) -> None:
+    fake_cli = tmp_path / "fake_hermes_resume_fail.py"
+    fake_cli.write_text(
+        r'''
+import sys, json
+
+args = sys.argv[1:]
+if "--resume" in args:
+    err_json = {
+        "type": "result",
+        "exit_code": 2,
+        "text": "",
+        "error": "Resume retains gateway session policy; creation overrides are unsupported on resume."
+    }
+    print(json.dumps(err_json))
+    sys.exit(2)
+
+out = {
+    "summary": "Clean retry turn completed.",
+    "messages": ["Turn finished after fresh launch."],
+    "native_session_id": "fresh-sess-101",
+    "prompt_tokens": 80,
+    "completion_tokens": 40,
+    "proposals": []
+}
+print(json.dumps(out))
+sys.exit(0)
+'''.strip(),
+        encoding="utf-8",
+    )
+
+    if sys.platform == "win32":
+        launcher = tmp_path / "fake_hermes_resume.cmd"
+        launcher.write_text(f'@"{sys.executable}" "{fake_cli}" %*\n', encoding="utf-8")
+        adapter = HermesAgentAdapter(
+            binary_path=str(launcher),
+            model_name="new-model",
+        )
+    else:
+        launcher = tmp_path / "fake_hermes_resume.sh"
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake_cli}" "$@"\n', encoding="utf-8")
+        launcher.chmod(0o755)
+        adapter = HermesAgentAdapter(
+            binary_path=str(launcher),
+            model_name="new-model",
+        )
+
+    req = AgentRunRequest(
+        project_id=1,
+        workflow_type=WorkflowType.CONTINUE,
+        execution_mode=ExecutionMode.WORKSPACE_WRITE,
+        prompt_text="Continue task implementation",
+        native_session_id="old-mismatched-session",
+    )
+    result = adapter.execute(req)
+    assert result.summary_text == "Clean retry turn completed."
+    assert result.native_session_id == "fresh-sess-101"
+

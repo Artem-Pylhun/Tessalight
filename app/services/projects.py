@@ -13,7 +13,7 @@ from app.services import ConflictError, NotFoundError, SecurityViolationError, V
 
 _SAFE_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 _SAFE_ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
-SUPPORTED_ADAPTERS = frozenset({"noop", "hermes", "antigravity"})
+SUPPORTED_ADAPTERS = frozenset({"noop", "hermes", "antigravity", "claude_code"})
 
 
 def normalize_adapter_name(raw_adapter: str | None) -> str:
@@ -22,6 +22,8 @@ def normalize_adapter_name(raw_adapter: str | None) -> str:
         return "noop"
     if cleaned == "agy":
         return "antigravity"
+    if cleaned == "claude":
+        return "claude_code"
     return cleaned
 
 
@@ -30,6 +32,60 @@ class ProjectService:
         self._conn = conn
         self._settings = settings
         self._repo = ProjectRepository(conn)
+        # Non-fatal problems from the most recent register_project() call.
+        self.last_warnings: list[str] = []
+
+    @staticmethod
+    def _auto_init_repo(repo: Path, *, project_name: str, branch: str) -> list[str]:
+        """Make ``repo`` a git repo with at least one commit; never destructive.
+
+        Returns human-readable warnings (empty on success). Existing repos that
+        already have commits are left untouched.
+        """
+        from app.services.git_info import run_git
+
+        warnings: list[str] = []
+        try:
+            if repo.exists() and not repo.is_dir():
+                return [f"repository path is not a directory: {repo}"]
+            repo.mkdir(parents=True, exist_ok=True)
+
+            is_repo = (repo / ".git").exists()
+            if is_repo:
+                head = run_git(repo, ["rev-parse", "--verify", "HEAD"])
+                if head.returncode == 0:
+                    return warnings  # already a repo with history: leave it alone
+            else:
+                res = run_git(repo, ["init", "-b", branch])
+                if res.returncode != 0:
+                    return [f"git init failed: {(res.stderr or res.stdout).strip()}"]
+
+            has_readme = any(c.name.lower().startswith("readme") for c in repo.iterdir())
+            if not has_readme:
+                (repo / "README.md").write_text(
+                    f"# {project_name}\n\nProject initialized by Tessella.\n",
+                    encoding="utf-8",
+                )
+            add = run_git(repo, ["add", "-A"])
+            if add.returncode != 0:
+                return [f"git add failed: {(add.stderr or add.stdout).strip()}"]
+
+            ident: list[str] = []
+            for key, fallback in (("user.name", "Tessella"), ("user.email", "tessella@localhost")):
+                cfg = run_git(repo, ["config", key])
+                if cfg.returncode != 0 or not cfg.stdout.strip():
+                    ident += ["-c", f"{key}={fallback}"]
+            commit = run_git(repo, [*ident, "commit", "-m", "Initial commit"])
+            if commit.returncode != 0:
+                reason = (commit.stderr or commit.stdout).strip().splitlines()
+                warnings.append(
+                    "initial commit failed: " + (reason[-1] if reason else f"exit {commit.returncode}")
+                )
+        except FileNotFoundError:
+            warnings.append("initial commit failed: git is not installed or not on PATH")
+        except Exception as exc:  # noqa: BLE001 - registration must still succeed
+            warnings.append(f"initial commit failed: {exc}")
+        return warnings
 
     def register_project(
         self,
@@ -67,21 +123,6 @@ class ProjectService:
         except ConfigError as exc:
             raise ValidationError(str(exc)) from exc
 
-        # Auto-initialize local Git repository if requested and directory does not exist yet
-        if auto_init and not resolved_repo.exists():
-            try:
-                resolved_repo.mkdir(parents=True, exist_ok=True)
-                from app.services.git_info import run_git
-                run_git(resolved_repo, ["init", "-b", clean_branch])
-                (resolved_repo / "README.md").write_text(
-                    f"# {clean_name}\n\nProject initialized by Tessella.\n",
-                    encoding="utf-8",
-                )
-                run_git(resolved_repo, ["add", "-A"])
-                run_git(resolved_repo, ["commit", "-m", "Initial commit"])
-            except Exception:
-                pass
-
         clean_obs_path = obsidian_path.strip()
         if clean_obs_path:
             try:
@@ -97,6 +138,12 @@ class ProjectService:
                     "Project Obsidian folder escapes the configured VAULT_ROOT."
                 )
 
+        self.last_warnings = []
+        if auto_init:
+            self.last_warnings.extend(
+                self._auto_init_repo(resolved_repo, project_name=clean_name, branch=clean_branch)
+            )
+
         # Auto-initialize Obsidian Vault & Project Folder if vault root is configured
         if auto_init and self._settings.vault_root is not None:
             try:
@@ -107,8 +154,8 @@ class ProjectService:
                 proj_vault_dir = (v_root / obs_proj_rel).resolve()
                 if proj_vault_dir.is_relative_to(v_root):
                     proj_vault_dir.mkdir(parents=True, exist_ok=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.last_warnings.append(f"vault folder not created: {exc}")
 
         slug = slugify(clean_name)
         existing_all = self._repo.list_all()
@@ -158,6 +205,7 @@ class ProjectService:
         obsidian_path: str | None = None,
         default_branch: str | None = None,
         test_command: str | None = None,
+        auto_approve_generated_notes: bool | None = None,
     ) -> Project:
         project = self.get_project(identifier)
 
@@ -199,6 +247,7 @@ class ProjectService:
             obsidian_path=clean_obs,
             default_branch=clean_branch,
             test_command=clean_test,
+            auto_approve_generated_notes=auto_approve_generated_notes,
         )
         if updated is None:
             raise NotFoundError(f"Project not found: {identifier!r}")
@@ -308,6 +357,8 @@ class ProjectService:
         project_id: int,
     ) -> tuple[Any, list[int]]:
         """Run universal codebase scanner on the project repository and propose structured Obsidian notes."""
+        import json
+
         from app.services.scanner import ObsidianNoteGenerator, UniversalScanEngine
 
         project = self.get_project(project_id)
@@ -337,8 +388,12 @@ class ProjectService:
         )
         existing_pending_map: dict[str, Any] = {}
         for ap in approvals_svc.list_approvals(project.id, status=ApprovalStatus.PENDING):
-            if isinstance(ap.payload, dict) and ap.payload.get("rel_path"):
-                existing_pending_map[str(ap.payload["rel_path"])] = ap
+            try:
+                ap_payload = json.loads(ap.payload_json)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(ap_payload, dict) and ap_payload.get("rel_path"):
+                existing_pending_map[str(ap_payload["rel_path"])] = ap
 
         vault_root = self._settings.vault_root.expanduser().resolve()
         created_ids: list[int] = []
@@ -348,8 +403,6 @@ class ProjectService:
             "Decisions.md": "decision",
             "Findings.md": "finding",
         }
-
-        import json
 
         for rel_raw, body in notes.items():
             clean_rel = validate_relative_markdown_path(rel_raw)

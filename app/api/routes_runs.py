@@ -8,12 +8,14 @@ import json
 from pathlib import Path
 import queue
 import sqlite3
+import time
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 
 from app.agents.antigravity import AntigravityAgentAdapter
 from app.agents.base import CodingAgentAdapter
+from app.agents.factory import build_adapter
 from app.agents.hermes import HermesAgentAdapter
 from app.agents.noop import NoopAgentAdapter
 from app.api.deps import (
@@ -21,6 +23,7 @@ from app.api.deps import (
     get_db,
     get_settings,
     is_htmx,
+    return_url,
     templates,
     wants_json,
 )
@@ -28,6 +31,7 @@ from app.config import Settings
 from app.models import ExecutionMode, RunStatus, WorkflowType
 from app.services import ValidationError
 from app.services.projects import ProjectService
+from app.services.live_output import GLOBAL_LIVE_OUTPUT
 from app.services.runs import GLOBAL_RUN_BROADCASTER, RunService
 
 router = APIRouter(prefix="/runs", tags=["runs"])
@@ -38,28 +42,7 @@ def build_adapter_for_run(
     settings: Settings,
     run_id: int,
 ) -> CodingAgentAdapter:
-    clean = adapter_name.strip().lower()
-    if clean in ("antigravity", "agy"):
-        return AntigravityAgentAdapter(
-            binary_path=settings.agy_bin,
-            model_name=settings.llm_model,
-            effort=settings.agy_effort,
-            vault_root=settings.vault_root,
-            db_path=settings.db_path,
-            run_id=run_id,
-            timeout=getattr(settings, "run_timeout_seconds", 600),
-        )
-    if clean == "hermes":
-        return HermesAgentAdapter(
-            binary_path=settings.hermes_bin,
-            model_name=settings.llm_model,
-            base_url=settings.llm_base_url,
-            api_key=settings.llm_api_key,
-            vault_root=settings.vault_root,
-            db_path=settings.db_path,
-            run_id=run_id,
-        )
-    return NoopAgentAdapter()
+    return build_adapter(adapter_name, settings, run_id)
 
 
 @router.get("")
@@ -186,7 +169,11 @@ async def answer_run_question(
         adapter = build_adapter_for_run(
             resumed_queued.adapter_name, settings, resumed_queued.id
         )
-        resumed = svc.execute_with_adapter(resumed_queued.id, adapter)
+        resumed = svc.execute_with_adapter(
+            resumed_queued.id,
+            adapter,
+            chain_adapter_factory=lambda r: build_adapter_for_run(r.adapter_name, settings, r.id),
+        )
     if is_htmx(request):
         ctx = build_dashboard_context(conn, settings)
         return templates.TemplateResponse(
@@ -196,7 +183,7 @@ async def answer_run_question(
         )
     if wants_json(request):
         return JSONResponse(asdict(resumed), status_code=200)
-    return RedirectResponse(url="/", status_code=303)
+    return RedirectResponse(url=await return_url(request), status_code=303)
 
 
 @router.post("/{run_id}/cancel")
@@ -236,6 +223,43 @@ def list_run_traces(
     return JSONResponse([asdict(t) for t in traces])
 
 
+@router.get("/metrics")
+def get_project_run_metrics(
+    project_id: int | None = None,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> JSONResponse:
+    from app.services.telemetry import TelemetryService
+
+    resolved_project_id = project_id
+    if resolved_project_id is None:
+        focused = ProjectService(conn, settings).get_focused_project()
+        if focused is None:
+            return JSONResponse({"total_runs": 0})
+        resolved_project_id = focused.id
+    return JSONResponse(TelemetryService(conn).get_project_metrics(resolved_project_id))
+
+
+@router.get("/{run_id}/spans.json")
+def get_run_spans_json(
+    run_id: int,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> JSONResponse:
+    from app.services.telemetry import TelemetryService
+
+    RunService(conn, settings=settings).get_run(run_id)
+    tel = TelemetryService(conn)
+    spans = tel.list_spans_for_run(run_id)
+    return JSONResponse(
+        {
+            "run_id": run_id,
+            "spans": [asdict(s) for s in spans],
+            "otlp": tel.export_otlp_json(run_id),
+        }
+    )
+
+
 @router.get("/{run_id}/inspect")
 def inspect_run(
     run_id: int,
@@ -243,15 +267,60 @@ def inspect_run(
     conn: sqlite3.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> Response:
+    from app.services.telemetry import TelemetryService
+
     svc = RunService(conn, settings=settings)
     run = svc.get_run(run_id)
     traces = svc.list_traces(run_id)
+    spans = TelemetryService(conn).list_spans_for_run(run_id)
     if wants_json(request):
-        return JSONResponse({"run": asdict(run), "traces": [asdict(t) for t in traces]})
+        return JSONResponse(
+            {
+                "run": asdict(run),
+                "traces": [asdict(t) for t in traces],
+                "spans": [asdict(s) for s in spans],
+            }
+        )
     return templates.TemplateResponse(
         request=request,
         name="partials/run_inspector.html",
-        context={"run": run, "traces": traces, "focused_project": {"id": run.project_id}},
+        context={
+            "run": run,
+            "traces": traces,
+            "spans": spans,
+            "focused_project": {"id": run.project_id},
+        },
+    )
+
+
+_TERMINAL_RUN_STATUSES = (
+    RunStatus.COMPLETED,
+    RunStatus.FAILED,
+    RunStatus.CANCELLED,
+    RunStatus.PAUSED_ON_USER,
+)
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def _live_as_trace(run_id: int, text: str) -> str:
+    """Render a live chunk as a seq-less stream-delta trace event (understood by sse-stream.js)."""
+    return _sse(
+        "trace",
+        {
+            "run_id": run_id,
+            "event": {
+                "id": 0,
+                "seq": 0,
+                "event_type": "ASSISTANT_TEXT",
+                "payload_json": json.dumps({"text": text, "stream_delta": True}),
+                "redacted": 0,
+                "truncated": 0,
+                "created_at": "",
+            },
+        },
     )
 
 
@@ -259,78 +328,95 @@ def generate_run_events(
     run_id: int,
     conn: sqlite3.Connection,
     settings: Settings,
+    *,
+    include_traces: bool = True,
+    max_seconds: float | None = None,
+    poll_interval: float = 0.25,
+    keepalive_seconds: float = 15.0,
 ):
-    """Generate Server-Sent Events lines for a run's live progress and trace events."""
+    """Generate Server-Sent Events for a run: persisted traces, buffered live output, then live follow.
+
+    Live output chunks are replayed from the in-memory hub so viewers that connect mid-run see
+    everything emitted so far. Live deltas never advance the persisted-trace sequence cursor.
+    """
     svc = RunService(conn, settings=settings)
     run = svc.get_run(run_id)
+    if max_seconds is None:
+        max_seconds = float(getattr(settings, "run_timeout_seconds", 600) or 600) + 120.0
 
-    # 1. Initial status event
-    yield f"event: status\ndata: {json.dumps({'run_id': run.id, 'status': str(run.status)})}\n\n"
-
-    # 2. Existing trace events
-    traces = svc.list_traces(run.id)
-    last_seq = 0
-    for t in traces:
-        last_seq = max(last_seq, t.seq)
-        event_payload = {
-            "id": t.id,
-            "seq": t.seq,
-            "event_type": str(t.event_type),
-            "payload_json": t.payload_json,
-            "redacted": t.redacted,
-            "truncated": t.truncated,
-            "created_at": t.created_at,
-        }
-        yield f"event: trace\ndata: {json.dumps({'run_id': run.id, 'event': event_payload})}\n\n"
-
-    current_run = svc.get_run(run_id)
-    if current_run.status in (
-        RunStatus.COMPLETED,
-        RunStatus.FAILED,
-        RunStatus.CANCELLED,
-        RunStatus.PAUSED_ON_USER,
-    ):
-        yield f"event: done\ndata: {json.dumps({'run_id': run.id, 'status': str(current_run.status)})}\n\n"
-        return
-
-    # 3. Live stream subscription
+    # Subscribe before snapshotting so no chunk falls between replay and follow.
     sub_queue = GLOBAL_RUN_BROADCASTER.subscribe(run_id)
     try:
-        for _ in range(600):  # Maximum 60 seconds
+        yield _sse("status", {"run_id": run.id, "status": str(run.status), "work_item_id": run.work_item_id})
+
+        last_seq = 0
+        if include_traces:
+            for t in svc.list_traces(run.id):
+                last_seq = max(last_seq, t.seq)
+                event_payload = {
+                    "id": t.id,
+                    "seq": t.seq,
+                    "event_type": str(t.event_type),
+                    "payload_json": t.payload_json,
+                    "redacted": t.redacted,
+                    "truncated": t.truncated,
+                    "created_at": t.created_at,
+                }
+                yield _sse("trace", {"run_id": run.id, "event": event_payload})
+
+        live_text, live_offset = GLOBAL_LIVE_OUTPUT.snapshot(run_id)
+        if live_text:
+            yield _sse("live", {"run_id": run.id, "offset": live_offset - len(live_text), "text": live_text, "replay": True})
+            if include_traces:
+                yield _live_as_trace(run.id, live_text)
+
+        current_run = svc.get_run(run_id)
+        if current_run.status in _TERMINAL_RUN_STATUSES:
+            yield _sse("done", {"run_id": run.id, "status": str(current_run.status), "work_item_id": run.work_item_id})
+            return
+
+        deadline = time.monotonic() + max_seconds
+        last_activity = time.monotonic()
+        while time.monotonic() < deadline:
             try:
-                event = sub_queue.get(timeout=0.1)
+                event = sub_queue.get(timeout=poll_interval)
             except queue.Empty:
+                if time.monotonic() - last_activity >= keepalive_seconds:
+                    last_activity = time.monotonic()
+                    yield ": keepalive\n\n"
                 current_run = svc.get_run(run_id)
-                if current_run.status in (
-                    RunStatus.COMPLETED,
-                    RunStatus.FAILED,
-                    RunStatus.CANCELLED,
-                    RunStatus.PAUSED_ON_USER,
-                ):
-                    yield f"event: done\ndata: {json.dumps({'run_id': run.id, 'status': str(current_run.status)})}\n\n"
+                if current_run.status in _TERMINAL_RUN_STATUSES:
+                    yield _sse("done", {"run_id": run.id, "status": str(current_run.status), "work_item_id": run.work_item_id})
                     break
                 continue
 
+            last_activity = time.monotonic()
             ev_type = event.get("type", "message")
-            if ev_type == "trace":
-                seq = event.get("event", {}).get("seq", 0)
-                if seq == 0 or seq > last_seq:
+            if ev_type == "live":
+                if int(event.get("offset", 0)) < live_offset:
+                    continue  # already included in the replay snapshot
+                live_offset = int(event.get("offset", 0)) + len(event.get("text", ""))
+                yield _sse("live", event)
+                if include_traces:
+                    yield _live_as_trace(run.id, str(event.get("text", "")))
+            elif ev_type == "trace":
+                if not include_traces:
+                    continue
+                ev = event.get("event", {})
+                seq = int(ev.get("seq", 0) or 0)
+                payload_raw = ev.get("payload_json") or ""
+                is_delta = '"stream_delta": true' in payload_raw
+                if is_delta:
+                    yield _sse("trace", event)  # transient chunk: never moves the cursor
+                elif seq == 0 or seq > last_seq:
                     if seq > 0:
-                        last_seq = max(last_seq, seq)
-                    else:
-                        last_seq += 1
-                        event.setdefault("event", {})["seq"] = last_seq
-                    yield f"event: trace\ndata: {json.dumps(event)}\n\n"
+                        last_seq = seq
+                    yield _sse("trace", event)
             elif ev_type == "status":
                 st = event.get("status")
-                yield f"event: status\ndata: {json.dumps(event)}\n\n"
-                if st in (
-                    RunStatus.COMPLETED,
-                    RunStatus.FAILED,
-                    RunStatus.CANCELLED,
-                    RunStatus.PAUSED_ON_USER,
-                ):
-                    yield f"event: done\ndata: {json.dumps({'run_id': run.id, 'status': st})}\n\n"
+                yield _sse("status", {**event, "work_item_id": run.work_item_id})
+                if st in _TERMINAL_RUN_STATUSES:
+                    yield _sse("done", {"run_id": run.id, "status": st, "work_item_id": run.work_item_id})
                     break
     finally:
         GLOBAL_RUN_BROADCASTER.unsubscribe(run_id, sub_queue)
@@ -352,3 +438,19 @@ def stream_run_events(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.get("/{run_id}/live-tokens")
+def stream_live_tokens(
+    run_id: int,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> StreamingResponse:
+    """SSE of raw live adapter output only (token deltas / stdout), replayed from the start."""
+    gen = generate_run_events(run_id, conn, settings, include_traces=False)
+    return StreamingResponse(
+        gen,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
+

@@ -1,0 +1,40 @@
+{# Human-readable body for a pending approval. Expects: ap (approval with .payload, .proposal_type, .payload_json). #}
+{% set _p = ap.payload or {} %}
+{% set _t = ap.proposal_type | string %}
+<div class="pr-readable" data-proposal-type="{{ _t }}">
+  {% if _t == 'propose_plan' %}
+    <p class="pr-lead">The agent proposes this plan. Approving it turns each step into a task; nothing is changed in your code until you click <b>Implement</b>.</p>
+    {% if _p.description %}<p class="pr-desc">{{ _p.description }}</p>{% endif %}
+    {% if _p.steps %}
+    <ol class="pr-steps">
+      {% for s in _p.steps %}
+      <li>
+        <strong>{{ s.title or s.description or ('Step ' ~ loop.index) }}</strong>
+        {% if s.title and s.description %}<span>{{ s.description }}</span>{% endif %}
+        {% set _files = s.files or ([s.file] if s.file else []) or ([s.rel_path] if s.rel_path else []) %}
+        {% if _files %}<small>{% for f in _files %}<code>{{ f }}</code>{% if not loop.last %} {% endif %}{% endfor %}</small>{% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p class="pr-desc">The plan has no steps.</p>
+    {% endif %}
+  {% elif _t in ('create_task', 'create_work_item') %}
+    <p class="pr-lead">The agent proposes a new {{ 'task' if _t == 'create_task' else 'work item' }}.</p>
+    <dl class="pr-fields">
+      {% if _p.title %}<dt>Title</dt><dd>{{ _p.title }}</dd>{% endif %}
+      {% if _p.kind %}<dt>Kind</dt><dd>{{ _p.kind }}</dd>{% endif %}
+      {% if _p.description or _p.spec %}<dt>Details</dt><dd>{{ _p.description or _p.spec }}</dd>{% endif %}
+    </dl>
+  {% elif 'obsidian' in _t %}
+    <p class="pr-lead">The agent proposes {{ 'appending to' if 'append' in _t else 'writing' }} a note in your vault{% if _p.rel_path %}: <code>{{ _p.rel_path }}</code>{% endif %}.</p>
+    {% if _p.content %}<pre class="pr-note">{{ _p.content }}</pre>{% endif %}
+  {% else %}
+    <dl class="pr-fields">
+      {% for k, v in _p.items() if v is string or v is number %}
+      <dt>{{ k | replace('_', ' ') | capitalize }}</dt><dd>{{ v }}</dd>
+      {% endfor %}
+    </dl>
+  {% endif %}
+  <details class="pr-raw"><summary>Raw proposal (JSON)</summary><pre>{{ ap.payload_json }}</pre></details>
+</div>

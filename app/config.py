@@ -148,6 +148,9 @@ def update_env_file(updates: dict[str, str], path: Path | None = None) -> Path:
 
 
 
+# Antigravity has its own model catalogue; never reuse the Hermes/local LLM model name for it.
+DEFAULT_AGY_MODEL = "Gemini 3.8 Flash (Medium)"
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Application settings resolved from environment or explicit overrides."""
@@ -166,8 +169,13 @@ class Settings:
     hermes_bin: str = "hermes"
     agy_bin: str = "agy"
     agy_effort: str = ""
+    agy_model: str = DEFAULT_AGY_MODEL
+    claude_bin: str = "claude"
+    claude_model: str = "haiku"
+    claude_max_budget_usd: float | None = None
     max_concurrent_runs: int = 2
     run_timeout_seconds: int = 600
+    apply_text_tool_calls: bool = True
 
     def __post_init__(self) -> None:
         validate_loopback_host(self.host)
@@ -198,9 +206,13 @@ class Settings:
         llm_api_key: str | None = None,
         hermes_bin: str | None = None,
         agy_bin: str | None = None,
+        claude_bin: str | None = None,
+        claude_model: str | None = None,
         agy_effort: str | None = None,
+        agy_model: str | None = None,
         max_concurrent_runs: int | None = None,
         run_timeout_seconds: int | None = None,
+        apply_text_tool_calls: bool | None = None,
     ) -> Settings:
         load_dotenv()
 
@@ -280,6 +292,30 @@ class Settings:
             if agy_effort is not None
             else os.environ.get("TESSELLA_AGY_EFFORT", "").strip().lower()
         )
+        resolved_agy_model = (
+            agy_model
+            if agy_model is not None
+            else os.environ.get("TESSELLA_AGY_MODEL", "")
+        ).strip() or DEFAULT_AGY_MODEL
+        resolved_claude_bin = (
+            claude_bin if claude_bin is not None else os.environ.get("TESSELLA_CLAUDE_BIN", "claude")
+        )
+        resolved_claude_model = (
+            claude_model
+            if claude_model is not None
+            else os.environ.get("TESSELLA_CLAUDE_MODEL", "haiku")
+        ).strip() or "haiku"
+        resolved_apply_text = (
+            apply_text_tool_calls
+            if apply_text_tool_calls is not None
+            else os.environ.get("TESSELLA_APPLY_TEXT_TOOL_CALLS", "1").strip().lower()
+            not in ("0", "false", "no", "off")
+        )
+        raw_budget = os.environ.get("TESSELLA_CLAUDE_MAX_BUDGET_USD", "").strip()
+        try:
+            resolved_claude_budget = float(raw_budget) if raw_budget else None
+        except ValueError as exc:
+            raise ConfigError(f"Invalid TESSELLA_CLAUDE_MAX_BUDGET_USD: {raw_budget!r}") from exc
         raw_max_concurrent = (
             max_concurrent_runs
             if max_concurrent_runs is not None
@@ -309,8 +345,13 @@ class Settings:
             hermes_bin=resolved_hermes_bin,
             agy_bin=resolved_agy_bin,
             agy_effort=resolved_agy_effort,
+            agy_model=resolved_agy_model,
+            claude_bin=resolved_claude_bin,
+            claude_model=resolved_claude_model,
+            claude_max_budget_usd=resolved_claude_budget,
             max_concurrent_runs=resolved_max_concurrent,
             run_timeout_seconds=resolved_timeout,
+            apply_text_tool_calls=resolved_apply_text,
         )
 
     def resolve_repo_path(self, raw_repo_path: str) -> Path:

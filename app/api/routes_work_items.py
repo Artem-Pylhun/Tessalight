@@ -11,10 +11,15 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from app.agents.noop import NoopAgentAdapter
 from app.api.deps import (
     build_dashboard_context,
+    form_return_to,
     get_db,
     get_settings,
     is_htmx,
     templates,
+    back_redirect,
+    return_url,
+    safe_return_to,
+    toast_url as _toast_url,
     wants_json,
 )
 from app.config import Settings
@@ -26,7 +31,7 @@ from app.models import (
     WorkItemKind,
     WorkItemStatus,
 )
-from app.services import ValidationError
+from app.services import ConflictError, NotFoundError, ValidationError
 from app.services.projects import ProjectService
 from app.services.runs import RunService
 from app.services.tasks import TaskService
@@ -149,6 +154,27 @@ async def create_work_item(
     return RedirectResponse(url="/", status_code=303)
 
 
+def _nothing_to_review(conn: sqlite3.Connection, settings: Settings, work_item_id: int) -> str:
+    """Branch name if a coding work item's branch has no commits ahead and no uncommitted changes, else ''."""
+    from app.services.worktrees import WorktreeService
+
+    try:
+        wi = WorkItemService(conn).get_work_item(work_item_id)
+        if (
+            wi.status == WorkItemStatus.READY_FOR_REVIEW
+            or wi.kind not in (WorkItemKind.FEATURE, WorkItemKind.BUG, WorkItemKind.REFACTOR)
+            or not wi.branch_name
+            or not wi.worktree_path
+        ):
+            return ""
+        review = WorktreeService(conn, settings).inspect_worktree_review(work_item_id)
+        if review.ahead_commits == 0 and review.is_clean:
+            return wi.branch_name
+    except Exception:
+        return ""
+    return ""
+
+
 @router.post("/{work_item_id}/transition")
 async def transition_work_item(
     work_item_id: int,
@@ -166,14 +192,35 @@ async def transition_work_item(
     reason = str(data.get("reason", ""))
     # UI transitions are human-initiated; allow explicit actor override in API payloads to test guards
     actor = str(data.get("actor", ActorType.HUMAN))
+    flexible = str(data.get("flexible", "")).lower() in ("1", "true", "yes")
 
     svc = WorkItemService(conn)
-    updated = svc.transition_status(
-        work_item_id,
-        to_status,
-        actor=actor,
-        reason=reason,
-    )
+    if to_status == str(WorkItemStatus.READY_FOR_REVIEW):
+        empty_branch = _nothing_to_review(conn, settings, work_item_id)
+        if empty_branch:
+            msg = f"Nothing to review: branch {empty_branch} has no changes."
+            if wants_json(request):
+                return JSONResponse({"detail": msg}, status_code=409)
+            return await _busy_response(request, conn, settings, work_item_id, msg)
+    if flexible and actor == str(ActorType.HUMAN):
+        updated = svc.transition_status_flexible(
+            work_item_id,
+            to_status,
+            actor=actor,
+            reason=reason,
+        )
+    else:
+        updated = svc.transition_status(
+            work_item_id,
+            to_status,
+            actor=actor,
+            reason=reason,
+        )
+
+    if str(updated.status) == str(WorkItemStatus.READY_FOR_REVIEW):
+        from app.services.documentation import on_entered_review
+
+        on_entered_review(conn, settings, work_item_id)  # proposes docs; never raises
 
     if is_htmx(request):
         ctx = build_dashboard_context(conn, settings)
@@ -184,7 +231,7 @@ async def transition_work_item(
         )
     if wants_json(request):
         return JSONResponse(asdict(updated))
-    return RedirectResponse(url="/", status_code=303)
+    return RedirectResponse(url=await return_url(request), status_code=303)
 
 
 @router.get("/{work_item_id}/events")
@@ -220,10 +267,13 @@ async def continue_work_item(
     adapter_name = str(data.get("adapter_name", "")).strip() or project.preferred_adapter or "noop"
 
     if wi.kind in (WorkItemKind.FEATURE, WorkItemKind.BUG, WorkItemKind.REFACTOR):
-        if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING, WorkItemStatus.DONE, WorkItemStatus.ABANDONED):
-            wi = wi_svc.transition_status(wi.id, WorkItemStatus.READY, actor=ActorType.HUMAN)
-        if wi.status == WorkItemStatus.READY:
-            wi = wi_svc.transition_status(wi.id, WorkItemStatus.IN_PROGRESS, actor=ActorType.HUMAN)
+        if wi.status != WorkItemStatus.IN_PROGRESS:
+            wi = wi_svc.transition_status_flexible(
+                wi.id,
+                WorkItemStatus.IN_PROGRESS,
+                actor=ActorType.HUMAN,
+                reason="Coding execution started",
+            )
         wi = WorktreeService(conn, settings).ensure_worktree(wi.id)
 
         sess_svc = SessionService(conn, settings=settings)
@@ -282,6 +332,8 @@ async def continue_work_item(
         worker.notify()
         executed = run
     else:
+        from app.api.routes_runs import build_adapter_for_run
+
         adapter = build_adapter_for_run(adapter_name, settings, run.id)
         executed = runs_svc.execute_with_adapter(run.id, adapter)
 
@@ -294,7 +346,7 @@ async def continue_work_item(
         )
     if wants_json(request):
         return JSONResponse(asdict(executed), status_code=201)
-    return RedirectResponse(url="/", status_code=303)
+    return await back_redirect(request, RedirectResponse(url="/", status_code=303))
 
 
 @router.post("/{work_item_id}/worktree")
@@ -389,6 +441,9 @@ async def run_worktree_tests_endpoint(
                 "wi_id": work_item_id,
             },
         )
+    back = await return_url(request, default="")
+    if back:
+        return RedirectResponse(url=back, status_code=303)
     return JSONResponse(result)
 
 
@@ -408,7 +463,7 @@ async def merge_work_item(
         payload = dict(form)
 
     actor = str(payload.get("actor", ActorType.HUMAN))
-    commit_msg = str(payload.get("commit_message", "")).strip() or None
+    back_to = safe_return_to(payload.get("return_to"), "")
 
     wt_svc = WorktreeService(conn, settings)
     item = WorkItemService(conn).get_work_item(work_item_id)
@@ -422,13 +477,15 @@ async def merge_work_item(
             )
         if wants_json(request):
             return JSONResponse({"status": "DONE", "work_item_id": work_item_id, "already_merged": True})
-        return RedirectResponse(url="/", status_code=303)
+        return RedirectResponse(url=await return_url(request), status_code=303)
 
-    result = wt_svc.merge_and_cleanup_worktree(
-        work_item_id,
-        actor=actor,
-        commit_message=commit_msg,
-    )
+    # Confirm-only: Tessella never runs `git merge`; the human merges, we verify and clean up.
+    try:
+        result = wt_svc.merge_and_cleanup_worktree(work_item_id, actor=actor)
+    except ConflictError as exc:
+        if back_to and not is_htmx(request) and not wants_json(request):
+            return RedirectResponse(url=_toast_url(back_to, str(exc), "error"), status_code=303)
+        raise  # JSON / htmx callers get 409 with the message as detail
 
     if is_htmx(request):
         ctx = build_dashboard_context(conn, settings)
@@ -439,7 +496,197 @@ async def merge_work_item(
         )
     if wants_json(request):
         return JSONResponse(result)
+    from app.services.documentation import DocumentationService
+
+    pending_docs = len(DocumentationService(conn, settings).pending_notes(work_item_id))
+    docs_note = (
+        f"{pending_docs} documentation update{'s' if pending_docs != 1 else ''} still pending — review them"
+        if pending_docs
+        else ""
+    )
+    if back_to and (result.get("warnings") or docs_note):
+        parts = [f"#{work_item_id} marked Done"]
+        if result.get("warnings"):
+            parts[0] += ", but: " + "; ".join(result["warnings"])
+        if docs_note:
+            parts.append(docs_note)
+        return RedirectResponse(
+            url=_toast_url(back_to, ". ".join(parts), "warn"), status_code=303
+        )
+    return RedirectResponse(url=await return_url(request), status_code=303)
+
+
+@router.post("/{work_item_id}/merge-into-main")
+async def merge_work_item_into_main(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Human-clicked ``git merge --no-ff`` into the default branch (after preflight), then cleanup + DONE."""
+    from app.services.documentation import DocumentationService
+    from app.services.worktrees import WorktreeService
+
+    if "application/json" in request.headers.get("Content-Type", ""):
+        payload = await request.json()
+    else:
+        form = await request.form()
+        payload = dict(form)
+    actor = str(payload.get("actor", ActorType.HUMAN))
+    back_to = safe_return_to(payload.get("return_to"), "")
+
+    item = WorkItemService(conn).get_work_item(work_item_id)
+    if item.status == WorkItemStatus.DONE:
+        if wants_json(request):
+            return JSONResponse({"status": "DONE", "work_item_id": work_item_id, "already_merged": True})
+        if is_htmx(request):
+            ctx = build_dashboard_context(conn, settings)
+            return templates.TemplateResponse(request=request, name="partials/work_items.html", context=ctx)
+        return RedirectResponse(url=await return_url(request), status_code=303)
+
+    try:
+        result = WorktreeService(conn, settings).merge_into_default(work_item_id, actor=actor)
+    except ConflictError as exc:
+        if wants_json(request):
+            return JSONResponse({"detail": str(exc)}, status_code=409)
+        if is_htmx(request):
+            return await _busy_response(request, conn, settings, work_item_id, f"#{work_item_id}: {exc}", kind="error")
+        return RedirectResponse(url=_toast_url(back_to or "/", f"#{work_item_id}: {exc}", "error"), status_code=303)
+
+    if wants_json(request):
+        return JSONResponse(result)
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(request=request, name="partials/work_items.html", context=ctx)
+
+    default_branch = result.get("default_branch") or "main"
+    if result.get("status") == "DONE":
+        parts = [f"#{work_item_id} merged into {default_branch} and marked Done"]
+    else:
+        parts = [f"#{work_item_id} merged into {default_branch}"]
+    kind = ""
+    if result.get("warnings"):
+        parts[0] += " (" + "; ".join(result["warnings"]) + ")"
+        kind = "warn"
+    pending_docs = len(DocumentationService(conn, settings).pending_notes(work_item_id))
+    if pending_docs:
+        parts.append(
+            f"{pending_docs} documentation update{'s' if pending_docs != 1 else ''} still pending — review them"
+        )
+        kind = "warn"
+    return RedirectResponse(url=_toast_url(back_to or "/", ". ".join(parts), kind), status_code=303)
+
+
+async def _file_action_response(
+    request: Request,
+    conn: sqlite3.Connection,
+    settings: Settings,
+    work_item_id: int,
+    action,
+) -> Response:
+    """Shared tail for the human file review routes: refusals become toasts / 409, success follows return_to."""
+    from app.services.worktrees import WorktreeService
+
+    if "application/json" in request.headers.get("Content-Type", ""):
+        payload = await request.json()
+    else:
+        payload = dict(await request.form())
+    try:
+        result = action(WorktreeService(conn, settings), payload)
+    except (ConflictError, ValidationError) as exc:
+        return await _busy_response(request, conn, settings, work_item_id, f"#{work_item_id}: {exc}", kind="error")
+    if is_htmx(request):
+        wt_svc = WorktreeService(conn, settings)
+        data = wt_svc.get_worktree_diff(work_item_id)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_item_diff.html",
+            context={"request": request, "diff_data": data, "wi_id": work_item_id},
+        )
+    if wants_json(request):
+        return JSONResponse(result)
+    target = safe_return_to(payload.get("return_to"), "")
+    if target:
+        base = target.split("?toast=")[0].split("&toast=")[0]
+        return RedirectResponse(url=_toast_url(base, f"#{work_item_id}: {result['message']}"), status_code=303)
     return RedirectResponse(url="/", status_code=303)
+
+
+@router.post("/{work_item_id}/files/remove")
+async def remove_file_from_work_item_branch(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Human review action: drop one file's changes from the branch with a revertible commit."""
+    return await _file_action_response(
+        request,
+        conn,
+        settings,
+        work_item_id,
+        lambda svc, payload: svc.remove_file_from_branch(
+            work_item_id, str(payload.get("path", "")), actor=str(payload.get("actor", ActorType.HUMAN))
+        ),
+    )
+
+
+@router.post("/{work_item_id}/files/remove-generated")
+async def remove_generated_files_from_branch(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Human action: untrack generated files (pycache, node_modules...) committed on the branch."""
+    return await _file_action_response(
+        request,
+        conn,
+        settings,
+        work_item_id,
+        lambda svc, payload: svc.remove_generated_files(
+            work_item_id, actor=str(payload.get("actor", ActorType.HUMAN))
+        ),
+    )
+
+
+@router.post("/{work_item_id}/approve-notes")
+async def approve_work_item_notes(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Approve every pending documentation NOTE proposal of the work item (plans are excluded)."""
+    from app.services.documentation import DocumentationService
+
+    WorkItemService(conn).get_work_item(work_item_id)  # 404 for unknown ids
+    result = DocumentationService(conn, settings).approve_all_notes(work_item_id)
+    n_ok, n_bad = len(result.approved), len(result.failed)
+    if wants_json(request):
+        return JSONResponse(
+            {
+                "work_item_id": work_item_id,
+                "approved": [a.id for a in result.approved],
+                "failed": [{"approval_id": a.id, "error": msg} for a, msg in result.failed],
+            },
+            status_code=200 if not n_bad else 207,
+        )
+    if n_bad:
+        detail = "; ".join(f"#{a.id}: {msg}" for a, msg in result.failed)
+        msg = f"#{work_item_id}: {n_ok} note{'s' if n_ok != 1 else ''} written, {n_bad} failed ({detail})"
+        kind = "error" if not n_ok else "warn"
+    elif n_ok:
+        msg = f"#{work_item_id}: {n_ok} note{'s' if n_ok != 1 else ''} written to the vault"
+        kind = ""
+    else:
+        msg = f"#{work_item_id}: no pending notes"
+        kind = ""
+    back_to = safe_return_to(
+        (await request.form()).get("return_to") if not wants_json(request) else None,
+        "/",
+    )
+    return RedirectResponse(url=_toast_url(back_to, msg, kind), status_code=303)
 
 
 @router.post("/{work_item_id}/propose-plan")
@@ -490,6 +737,8 @@ async def propose_plan_for_work_item(
         worker.notify()
         executed = run
     else:
+        from app.api.routes_runs import build_adapter_for_run
+
         adapter = build_adapter_for_run(adapter_name, settings, run.id)
         executed = runs_svc.execute_with_adapter(run.id, adapter)
 
@@ -502,7 +751,36 @@ async def propose_plan_for_work_item(
         )
     if wants_json(request):
         return JSONResponse(asdict(executed), status_code=201)
-    return RedirectResponse(url="/", status_code=303)
+    return RedirectResponse(url=await return_url(request), status_code=303)
+
+
+async def _busy_response(
+    request: Request,
+    conn: sqlite3.Connection,
+    settings: Settings,
+    work_item_id: int,
+    message: str,
+    *,
+    kind: str = "warn",
+) -> Response:
+    """Non-error response (toast / 409 JSON) for 'a run is already active' style refusals."""
+    if wants_json(request):
+        return JSONResponse({"detail": message}, status_code=409)
+    target = "/"
+    has_return = False
+    try:
+        form = await request.form()
+        target = safe_return_to(form.get("return_to"), "/")
+        has_return = bool(safe_return_to(form.get("return_to"), ""))
+    except Exception:
+        pass
+    if is_htmx(request):
+        if has_return:
+            # A cockpit form: never swap the legacy panel into it; show the refusal as a toast on a reload.
+            return Response(status_code=200, headers={"HX-Redirect": _toast_url(target, message, kind)})
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(request=request, name="partials/work_items.html", context=ctx)
+    return RedirectResponse(url=_toast_url(target, message, kind), status_code=303)
 
 
 @router.post("/{work_item_id}/implement-plan")
@@ -566,75 +844,92 @@ async def implement_plan_for_work_item(
     if not plan_steps_text:
         plan_steps_text = wi.description or wi.title
 
-    # 2. Advance state machine to IN_PROGRESS
-    if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING, WorkItemStatus.DONE, WorkItemStatus.ABANDONED):
-        wi = wi_svc.transition_status(
-            wi.id,
-            WorkItemStatus.READY,
-            actor=ActorType.HUMAN,
-            reason="Plan approved, ready to implement",
-        )
-    if wi.status == WorkItemStatus.READY:
-        wi = wi_svc.transition_status(
-            wi.id,
-            WorkItemStatus.IN_PROGRESS,
-            actor=ActorType.HUMAN,
-            reason="Implementation started",
-        )
+    # 2. Step-by-step chain: run the FIRST open task only; the run-finished hook enqueues the rest.
+    from app.api.routes_runs import build_adapter_for_run
+    from app.models import TaskStatus
+    from app.services.step_chain import IMPLEMENT_MARKER, StepChainService
 
-    # 3. Ensure worktree
-    from app.services.worktrees import WorktreeService
-
-    wt_svc = WorktreeService(conn, settings)
-    wi = wt_svc.ensure_worktree(wi.id)
-
-    # 4. Start coding session if needed
+    chain_svc = StepChainService(conn, settings)
     proj = ProjectService(conn, settings).get_project(wi.project_id)
     adapter_name = proj.preferred_adapter or "antigravity"
 
-    sess_svc = SessionService(conn, settings=settings)
-    active_sess = sess_svc._repo.get_active_coding_for_work_item(wi.id)
-    if active_sess is None:
-        sess_svc.start_session(
-            project_id=wi.project_id,
-            work_item_id=wi.id,
-            session_kind=SessionKind.CODING,
-            adapter_name=adapter_name,
-            working_directory=wi.worktree_path or "",
+    if chain_svc.has_active_write_run(wi.id):
+        return await _busy_response(
+            request, conn, settings, wi.id, f"#{wi.id}: a run is already queued or running. Wait for it to finish."
         )
-
-    # 5. Build prompt and launch run
-    prompt = (
-        f"Implement the approved plan for #{wi.id}: {wi.title}\n\n"
-        f"Approved Steps:\n{plan_steps_text}\n\n"
-        "Make the necessary code changes inside the isolated worktree. Follow project conventions and test your changes."
-    )
 
     worker = getattr(request.app.state, "worker", None)
     has_worker = worker is not None and getattr(worker, "_running", False)
-
     runs_svc = RunService(
         conn,
         trace_payload_max_bytes=settings.trace_payload_max_bytes,
         settings=settings,
     )
-    run = runs_svc.create_run(
-        project_id=wi.project_id,
-        work_item_id=wi.id,
-        workflow_type=WorkflowType.CONTINUE,
-        execution_mode=ExecutionMode.WORKSPACE_WRITE,
-        adapter_name=adapter_name,
-        working_directory=wi.worktree_path or "",
-        prompt_text=prompt,
-        start_immediately=not has_worker,
-    )
+
+    def _factory(r):
+        return build_adapter_for_run(r.adapter_name, settings, r.id)
+
+    ordered_tasks = chain_svc.work_item_tasks(wi.id)
+    if ordered_tasks:
+        nxt = chain_svc.next_open_task(wi.id)
+        if nxt is None:
+            # Every step is already DONE: just (re)verify and hand over for review.
+            outcome = chain_svc.finish_if_all_done(runs_svc, wi.id)
+            msg = {
+                "review": f"#{wi.id}: all steps done, tests passed. Moved to review.",
+                "review_untested": f"#{wi.id}: all steps done and moved to review, but the test command couldn't run - tests were skipped. Check the project's test command.",
+                "tests_failed": f"#{wi.id}: all steps done but tests failed. Run tests / Reflect & replan.",
+            }.get(outcome, f"#{wi.id}: all steps are already done.")
+            return await _busy_response(
+                request, conn, settings, wi.id, msg, kind="" if outcome == "review" else "warn"
+            )
+        run = chain_svc.enqueue_task_run(
+            runs_svc, wi.id, nxt.id, chain=True, start_immediately=not has_worker
+        )
+        wi = wi_svc.get_work_item(wi.id)
+    else:
+        # Fallback: no tasks exist (plan not approved into tasks, or no plan): single run, same no-change rule.
+        if wi.status != WorkItemStatus.IN_PROGRESS:
+            wi = wi_svc.transition_status_flexible(
+                wi.id,
+                WorkItemStatus.IN_PROGRESS,
+                actor=ActorType.HUMAN,
+                reason="Plan implementation started",
+            )
+        wi = WorktreeService(conn, settings).ensure_worktree(wi.id)
+        sess_svc = SessionService(conn, settings=settings)
+        if sess_svc._repo.get_active_coding_for_work_item(wi.id) is None:
+            sess_svc.start_session(
+                project_id=wi.project_id,
+                work_item_id=wi.id,
+                session_kind=SessionKind.CODING,
+                adapter_name=adapter_name,
+                working_directory=wi.worktree_path or "",
+            )
+        prompt = (
+            f"Implement the approved plan for #{wi.id}: {wi.title}\n\n"
+            f"Approved Steps:\n{plan_steps_text}\n\n"
+            "Make the necessary code changes inside the isolated worktree by calling your file-editing tools "
+            "(do not just print them). Follow project conventions and test your changes.\n"
+            f"{IMPLEMENT_MARKER}"
+        )
+        run = runs_svc.create_run(
+            project_id=wi.project_id,
+            work_item_id=wi.id,
+            workflow_type=WorkflowType.CONTINUE,
+            execution_mode=ExecutionMode.WORKSPACE_WRITE,
+            adapter_name=adapter_name,
+            working_directory=wi.worktree_path or "",
+            prompt_text=prompt,
+            start_immediately=not has_worker,
+        )
 
     if has_worker:
         worker.notify()
         executed = run
     else:
-        adapter = build_adapter_for_run(adapter_name, settings, run.id)
-        executed = runs_svc.execute_with_adapter(run.id, adapter)
+        adapter = build_adapter_for_run(run.adapter_name, settings, run.id)
+        executed = runs_svc.execute_with_adapter(run.id, adapter, chain_adapter_factory=_factory)
 
     if is_htmx(request):
         ctx = build_dashboard_context(conn, settings)
@@ -645,11 +940,11 @@ async def implement_plan_for_work_item(
         )
     if wants_json(request):
         return JSONResponse(asdict(executed), status_code=201)
-    return RedirectResponse(url="/", status_code=303)
+    return RedirectResponse(url=await return_url(request), status_code=303)
 
 
 @router.post("/{work_item_id}/sync-main")
-def sync_worktree_main(
+async def sync_worktree_main(
     work_item_id: int,
     request: Request,
     conn: sqlite3.Connection = Depends(get_db),
@@ -669,11 +964,11 @@ def sync_worktree_main(
         )
     if wants_json(request):
         return JSONResponse(result)
-    return RedirectResponse(url="/", status_code=303)
+    return await back_redirect(request, RedirectResponse(url="/", status_code=303))
 
 
 @router.post("/{work_item_id}/abort-sync")
-def abort_worktree_sync(
+async def abort_worktree_sync(
     work_item_id: int,
     request: Request,
     conn: sqlite3.Connection = Depends(get_db),
@@ -693,7 +988,7 @@ def abort_worktree_sync(
         )
     if wants_json(request):
         return JSONResponse(result)
-    return RedirectResponse(url="/", status_code=303)
+    return await back_redirect(request, RedirectResponse(url="/", status_code=303))
 
 
 @router.post("/{work_item_id}/resolve-conflict")
@@ -735,7 +1030,7 @@ async def resolve_worktree_conflict(
         )
     if wants_json(request):
         return JSONResponse(result)
-    return RedirectResponse(url="/", status_code=303)
+    return await back_redirect(request, RedirectResponse(url="/", status_code=303))
 
 
 @router.post("/{work_item_id}/pin-file")
@@ -765,7 +1060,7 @@ async def pin_file_to_work_item(
         )
     if wants_json(request):
         return JSONResponse(asdict(updated))
-    return RedirectResponse(url="/", status_code=303)
+    return await back_redirect(request, RedirectResponse(url="/", status_code=303))
 
 
 @router.post("/{work_item_id}/unpin-file")
@@ -795,7 +1090,7 @@ async def unpin_file_from_work_item(
         )
     if wants_json(request):
         return JSONResponse(asdict(updated))
-    return RedirectResponse(url="/", status_code=303)
+    return await back_redirect(request, RedirectResponse(url="/", status_code=303))
 
 
 @router.post("/{work_item_id}/push-remote")
@@ -828,7 +1123,7 @@ async def push_worktree_to_remote(
         )
     if wants_json(request):
         return JSONResponse(result)
-    return RedirectResponse(url="/", status_code=303)
+    return await back_redirect(request, RedirectResponse(url="/", status_code=303))
 
 
 
@@ -882,6 +1177,9 @@ async def audit_worktree_dependencies_endpoint(
                 "wi_id": work_item_id,
             },
         )
+    _back = await back_redirect(request)
+    if _back is not None:
+        return _back
     return JSONResponse(result)
 
 
@@ -903,7 +1201,10 @@ async def add_review_comment_endpoint(
         payload = dict(form)
 
     file_path = str(payload.get("file_path", "")).strip()
-    line_number = int(payload.get("line_number", 0))
+    try:
+        line_number = int(str(payload.get("line_number", "-1")).strip())
+    except ValueError:
+        raise ValidationError("Line number must be a positive integer.") from None
     comment_text = str(payload.get("comment_text", "")).strip()
     diff_side = str(payload.get("diff_side", "new")).strip()
 
@@ -928,7 +1229,39 @@ async def add_review_comment_endpoint(
                 "wi_id": work_item_id,
             },
         )
+    _back = await back_redirect(request)
+    if _back is not None:
+        return _back
     return JSONResponse(asdict(comment), status_code=201)
+
+
+@router.post("/{work_item_id}/comments/{comment_id}/resolve")
+async def resolve_review_comment_endpoint(
+    work_item_id: int,
+    comment_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.pr_comments import PRCommentService
+    from app.services.worktrees import WorktreeService
+
+    svc = PRCommentService(conn)
+    comment = svc.get_comment(comment_id)
+    if comment.work_item_id != work_item_id:
+        raise NotFoundError(f"PR review comment #{comment_id} not found.")
+    comment = svc.set_resolved(comment_id, True)
+    if is_htmx(request):
+        data = WorktreeService(conn, settings).get_worktree_diff(work_item_id)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_item_diff.html",
+            context={"request": request, "diff_data": data, "wi_id": work_item_id},
+        )
+    _back = await back_redirect(request)
+    if _back is not None:
+        return _back
+    return JSONResponse(asdict(comment))
 
 
 @router.get("/{work_item_id}/comments")
@@ -970,6 +1303,9 @@ async def delete_review_comment_endpoint(
                 "wi_id": work_item_id,
             },
         )
+    _back = await back_redirect(request)
+    if _back is not None:
+        return _back
     return JSONResponse({"deleted": True, "comment_id": comment_id})
 
 
@@ -989,7 +1325,13 @@ async def dispatch_review_comments_endpoint(
     svc = PRCommentService(conn)
     prompt_text = svc.format_review_comments_prompt(work_item_id)
     if not prompt_text:
-        prompt_text = f"Review and address changes in work item #{work_item_id}."
+        msg = f"No open review comments on #{work_item_id}: nothing to dispatch."
+        if wants_json(request):
+            return JSONResponse({"detail": msg}, status_code=409)
+        if is_htmx(request):
+            return JSONResponse({"detail": msg}, status_code=409)
+        _back_to = safe_return_to((await request.form()).get("return_to"), "/")
+        return RedirectResponse(url=_toast_url(_back_to, msg, "warn"), status_code=303)
 
     wi_svc = WorkItemService(conn)
     wi = wi_svc.get_work_item(work_item_id)
@@ -997,10 +1339,13 @@ async def dispatch_review_comments_endpoint(
     adapter_name = project.preferred_adapter or "noop"
 
     if wi.kind in (WorkItemKind.FEATURE, WorkItemKind.BUG, WorkItemKind.REFACTOR):
-        if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING, WorkItemStatus.DONE, WorkItemStatus.ABANDONED):
-            wi = wi_svc.transition_status(wi.id, WorkItemStatus.READY, actor=ActorType.HUMAN)
-        if wi.status == WorkItemStatus.READY:
-            wi = wi_svc.transition_status(wi.id, WorkItemStatus.IN_PROGRESS, actor=ActorType.HUMAN)
+        if wi.status != WorkItemStatus.IN_PROGRESS:
+            wi = wi_svc.transition_status_flexible(
+                wi.id,
+                WorkItemStatus.IN_PROGRESS,
+                actor=ActorType.HUMAN,
+                reason="Coding execution started",
+            )
         wi = WorktreeService(conn, settings).ensure_worktree(wi.id)
 
         sess_svc = SessionService(conn, settings=settings)
@@ -1036,6 +1381,8 @@ async def dispatch_review_comments_endpoint(
         worker.notify()
         executed = run
     else:
+        from app.api.routes_runs import build_adapter_for_run
+
         adapter = build_adapter_for_run(adapter_name, settings, run.id)
         executed = runs_svc.execute_with_adapter(run.id, adapter)
 
@@ -1054,6 +1401,9 @@ async def dispatch_review_comments_endpoint(
                 "wi_id": work_item_id,
             },
         )
+    _back = await back_redirect(request)
+    if _back is not None:
+        return _back
     return JSONResponse(
         {
             "dispatched_comments_count": cleared,
@@ -1097,6 +1447,12 @@ async def run_worktree_tests_endpoint(
                 "wi_id": work_item_id,
             },
         )
+    back = await return_url(request, default="")
+    if back:
+        return RedirectResponse(url=back, status_code=303)
+    _back = await back_redirect(request)
+    if _back is not None:
+        return _back
     return JSONResponse(result)
 
 
@@ -1147,6 +1503,8 @@ async def fix_worktree_tests_endpoint(
         worker.notify()
         executed = run
     else:
+        from app.api.routes_runs import build_adapter_for_run
+
         adapter = build_adapter_for_run(adapter_name, settings, run.id)
         executed = runs_svc.execute_with_adapter(run.id, adapter)
 
@@ -1159,12 +1517,12 @@ async def fix_worktree_tests_endpoint(
         )
     if wants_json(request):
         return JSONResponse(asdict(executed), status_code=201)
-    return RedirectResponse(url="/", status_code=303)
+    return await back_redirect(request, RedirectResponse(url="/", status_code=303))
 
 
 # --- Worktree Safety Net: Undo & Discard Changes ---
 @router.post("/{work_item_id}/discard-changes")
-def discard_worktree_changes_endpoint(
+async def discard_worktree_changes_endpoint(
     work_item_id: int,
     request: Request,
     conn: sqlite3.Connection = Depends(get_db),
@@ -1186,11 +1544,14 @@ def discard_worktree_changes_endpoint(
                 "wi_id": work_item_id,
             },
         )
+    _back = await back_redirect(request)
+    if _back is not None:
+        return _back
     return JSONResponse(result)
 
 
 @router.post("/{work_item_id}/undo-commit")
-def undo_worktree_commit_endpoint(
+async def undo_worktree_commit_endpoint(
     work_item_id: int,
     request: Request,
     conn: sqlite3.Connection = Depends(get_db),
@@ -1212,6 +1573,9 @@ def undo_worktree_commit_endpoint(
                 "wi_id": work_item_id,
             },
         )
+    _back = await back_redirect(request)
+    if _back is not None:
+        return _back
     return JSONResponse(result)
 
 
@@ -1225,71 +1589,34 @@ async def run_single_task_step(
     settings: Settings = Depends(get_settings),
 ) -> Response:
     from app.api.routes_runs import build_adapter_for_run
-    from app.models import SessionKind, TaskStatus
-    from app.services.sessions import SessionService
-    from app.services.tasks import TaskService
-    from app.services.worktrees import WorktreeService
+    from app.services.step_chain import StepChainService
 
-    task_svc = TaskService(conn)
-    task = task_svc.get_task(task_id)
-    task_svc.update_task_status(task_id, TaskStatus.IN_PROGRESS)
-
-    wi_svc = WorkItemService(conn)
-    wi = wi_svc.get_work_item(work_item_id)
-    project = ProjectService(conn, settings).get_project(wi.project_id)
-    adapter_name = project.preferred_adapter or "noop"
-
-    if wi.status in (WorkItemStatus.BACKLOG, WorkItemStatus.PLANNING, WorkItemStatus.DONE, WorkItemStatus.ABANDONED):
-        wi = wi_svc.transition_status(wi.id, WorkItemStatus.READY, actor=ActorType.HUMAN)
-    if wi.status == WorkItemStatus.READY:
-        wi = wi_svc.transition_status(wi.id, WorkItemStatus.IN_PROGRESS, actor=ActorType.HUMAN)
-    wi = WorktreeService(conn, settings).ensure_worktree(wi.id)
-
-    sess_svc = SessionService(conn, settings=settings)
-    active_sess = sess_svc._repo.get_active_coding_for_work_item(wi.id)
-    if active_sess is None:
-        sess_svc.start_session(
-            project_id=wi.project_id,
-            work_item_id=wi.id,
-            session_kind=SessionKind.CODING,
-            adapter_name=adapter_name,
-            working_directory=wi.worktree_path or "",
-        )
-
-    prompt = (
-        f"Execute Task #{task.id}: {task.title}\n"
-        f"{('Description: ' + task.description) if task.description else ''}\n\n"
-        f"Work Item #{wi.id}: {wi.title}\n"
-        "Implement ONLY the changes required for this specific step inside the isolated Git worktree. Test your work."
-    )
+    task = TaskService(conn).get_task(task_id)
+    wi = WorkItemService(conn).get_work_item(work_item_id)
+    if task.work_item_id is not None and task.work_item_id != wi.id:
+        raise NotFoundError(f"Task {task_id} does not belong to work item {work_item_id}.")
 
     worker = getattr(request.app.state, "worker", None)
     has_worker = worker is not None and getattr(worker, "_running", False)
-
     runs_svc = RunService(
         conn,
         trace_payload_max_bytes=settings.trace_payload_max_bytes,
         settings=settings,
     )
-    run = runs_svc.create_run(
-        project_id=wi.project_id,
-        work_item_id=wi.id,
-        workflow_type=WorkflowType.CONTINUE,
-        execution_mode=ExecutionMode.WORKSPACE_WRITE,
-        adapter_name=adapter_name,
-        prompt_text=prompt,
-        start_immediately=not has_worker,
-    )
+    try:
+        # chain=False: running a single step never auto-continues to the next one.
+        run = StepChainService(conn, settings).enqueue_task_run(
+            runs_svc, wi.id, task_id, chain=False, start_immediately=not has_worker
+        )
+    except ConflictError as exc:
+        return await _busy_response(request, conn, settings, wi.id, f"#{wi.id}: {exc}")
+
     if has_worker:
         worker.notify()
         executed = run
     else:
-        adapter = build_adapter_for_run(adapter_name, settings, run.id)
+        adapter = build_adapter_for_run(run.adapter_name, settings, run.id)
         executed = runs_svc.execute_with_adapter(run.id, adapter)
-        if executed.status == RunStatus.COMPLETED:
-            task_svc.update_task_status(task_id, TaskStatus.DONE)
-        elif executed.status in (RunStatus.FAILED, RunStatus.CANCELLED):
-            task_svc.update_task_status(task_id, TaskStatus.OPEN)
 
     if is_htmx(request):
         ctx = build_dashboard_context(conn, settings)
@@ -1300,7 +1627,64 @@ async def run_single_task_step(
         )
     if wants_json(request):
         return JSONResponse(asdict(executed), status_code=201)
+    return await back_redirect(request, RedirectResponse(url="/", status_code=303))
+
+
+async def _revert_response(
+    request: Request,
+    conn: sqlite3.Connection,
+    settings: Settings,
+    work_item_id: int,
+    action,
+) -> Response:
+    """Shared tail for the human revert routes: refusals become toasts, success follows return_to."""
+    from app.services.step_chain import StepChainService
+
+    try:
+        message = action(StepChainService(conn, settings))
+    except (ConflictError, ValidationError) as exc:
+        return await _busy_response(request, conn, settings, work_item_id, f"#{work_item_id}: {exc}")
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(request=request, name="partials/work_items.html", context=ctx)
+    if wants_json(request):
+        return JSONResponse({"detail": message}, status_code=200)
+    target = await form_return_to(request)
+    if target:
+        # Say what was actually reverted instead of the form's generic toast.
+        base = target.split("?toast=")[0].split("&toast=")[0]
+        return RedirectResponse(url=_toast_url(base, f"#{work_item_id}: {message}"), status_code=303)
     return RedirectResponse(url="/", status_code=303)
+
+
+@router.post("/{work_item_id}/tasks/{task_id}/revert")
+async def revert_single_task_step(
+    work_item_id: int,
+    task_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Human action: ``git revert`` one step's commit inside the worktree (never a reset) and reopen the task."""
+    task = TaskService(conn).get_task(task_id)
+    if task.work_item_id != work_item_id:
+        raise NotFoundError(f"Task {task_id} does not belong to work item {work_item_id}.")
+    return await _revert_response(
+        request, conn, settings, work_item_id, lambda svc: svc.revert_step(work_item_id, task_id)
+    )
+
+
+@router.post("/{work_item_id}/revert-all-steps")
+async def revert_all_task_steps(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Human action: revert every step commit newest to oldest; stops at the first conflict."""
+    return await _revert_response(
+        request, conn, settings, work_item_id, lambda svc: svc.revert_all_steps(work_item_id)
+    )
 
 
 @router.get("/{work_item_id}/test-stream")
@@ -1327,7 +1711,7 @@ def stream_work_item_tests(
 
 
 @router.post("/{work_item_id}/archive-worktree")
-def archive_work_item_worktree(
+async def archive_work_item_worktree(
     work_item_id: int,
     request: Request,
     conn: sqlite3.Connection = Depends(get_db),
@@ -1347,17 +1731,17 @@ def archive_work_item_worktree(
         )
     if wants_json(request):
         return JSONResponse(result, status_code=200)
-    return RedirectResponse(url="/", status_code=303)
+    return await back_redirect(request, RedirectResponse(url="/", status_code=303))
 
 
 @router.post("/{work_item_id}/resolve-conflicts")
-def resolve_conflicts_with_agent(
+async def resolve_conflicts_with_agent(
     work_item_id: int,
     request: Request,
     conn: sqlite3.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> Response:
-    from app.agents import build_adapter_for_run
+    from app.api.routes_runs import build_adapter_for_run
     from app.services.worktrees import WorktreeService
 
     wt_svc = WorktreeService(conn, settings)
@@ -1403,6 +1787,8 @@ def resolve_conflicts_with_agent(
         worker.notify()
         executed = run
     else:
+        from app.api.routes_runs import build_adapter_for_run
+
         adapter = build_adapter_for_run(adapter_name, settings, run.id)
         executed = runs_svc.execute_with_adapter(run.id, adapter)
 
@@ -1415,10 +1801,102 @@ def resolve_conflicts_with_agent(
         )
     if wants_json(request):
         return JSONResponse(asdict(executed), status_code=201)
-    return RedirectResponse(url="/", status_code=303)
+    return await back_redirect(request, RedirectResponse(url="/", status_code=303))
 
 
+@router.post("/{work_item_id}/reset-session")
+async def reset_work_item_session_endpoint(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """End the active coding session, reset tasks to OPEN, and discard uncommitted worktree changes."""
+    wi_svc = WorkItemService(conn)
+    result = wi_svc.reset_work_item_session(
+        work_item_id,
+        settings=settings,
+        actor=ActorType.HUMAN,
+    )
+
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/work_items.html",
+            context=ctx,
+        )
+    if wants_json(request):
+        return JSONResponse(result, status_code=200)
+    return await back_redirect(request, RedirectResponse(url="/", status_code=303))
 
 
+async def _lifecycle_payload(request: Request) -> dict:
+    if "application/json" in request.headers.get("Content-Type", ""):
+        data = await request.json()
+        return data if isinstance(data, dict) else {}
+    return dict(await request.form())
 
 
+def _flag(value: object) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+@router.post("/{work_item_id}/abandon")
+async def abandon_work_item(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Soft removal (human only): cancel runs, reject approvals, end session, remove clean worktree."""
+    from app.services.work_item_lifecycle import WorkItemLifecycleService
+
+    data = await _lifecycle_payload(request)
+    back_to = safe_return_to(data.get("return_to"), "/?view=workstation")
+    try:
+        updated = WorkItemLifecycleService(conn, settings).abandon(
+            work_item_id,
+            actor=str(data.get("actor", ActorType.HUMAN)),
+            discard_changes=_flag(data.get("discard_changes")),
+            reason=str(data.get("reason", "")),
+        )
+    except ConflictError as exc:
+        if wants_json(request):
+            raise
+        return RedirectResponse(url=_toast_url(back_to, str(exc), "warn"), status_code=303)
+    if wants_json(request):
+        return JSONResponse(asdict(updated))
+    return RedirectResponse(
+        url=_toast_url("/?view=workstation", f"#{work_item_id} abandoned. Branch and notes were kept."),
+        status_code=303,
+    )
+
+
+@router.post("/{work_item_id}/delete")
+async def delete_work_item(
+    work_item_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Hard removal (human only; ABANDONED/DONE only). Never deletes the branch or touches the vault."""
+    from app.services.work_item_lifecycle import WorkItemLifecycleService
+
+    data = await _lifecycle_payload(request)
+    back_to = safe_return_to(data.get("return_to"), "/?view=workstation")
+    try:
+        result = WorkItemLifecycleService(conn, settings).delete(
+            work_item_id,
+            actor=str(data.get("actor", ActorType.HUMAN)),
+            discard_changes=_flag(data.get("discard_changes")),
+        )
+    except ConflictError as exc:
+        if wants_json(request):
+            raise
+        return RedirectResponse(url=_toast_url(back_to, str(exc), "warn"), status_code=303)
+    if wants_json(request):
+        return JSONResponse(result)
+    return RedirectResponse(
+        url=_toast_url("/?view=workstation", result["message"], limit=700), status_code=303
+    )

@@ -55,6 +55,13 @@ def build_parser() -> argparse.ArgumentParser:
     proj_update.add_argument("--obsidian", default=None, dest="obsidian_path", help="Obsidian folder inside $VAULT_ROOT")
     proj_update.add_argument("--branch", default=None, dest="default_branch", help="Default Git branch")
     proj_update.add_argument("--test-cmd", default=None, dest="test_command", help="Project test command")
+    proj_update.add_argument(
+        "--auto-approve-notes",
+        default=None,
+        choices=["on", "off"],
+        dest="auto_approve_notes",
+        help="Auto-write Tessella-generated notes (episodes & scan refresh); agent notes always need approval",
+    )
 
     proj_seed = proj_sub.add_parser("seed-obsidian", help="Queue repository docs and guidelines into Obsidian approval queue")
     proj_seed.add_argument("--project", default=None, help="Project identifier (defaults to focused project)")
@@ -317,10 +324,14 @@ def main(
                         obsidian_path=args.obsidian_path,
                         default_branch=args.default_branch,
                         test_command=args.test_command,
+                        auto_approve_generated_notes=(
+                            None if args.auto_approve_notes is None else args.auto_approve_notes == "on"
+                        ),
                     )
                     print(
                         f"Updated project [{updated.id}] {updated.name} "
-                        f"(adapter={updated.preferred_adapter}, branch={updated.default_branch})"
+                        f"(adapter={updated.preferred_adapter}, branch={updated.default_branch}, "
+                        f"auto_approve_notes={'on' if updated.auto_approve_generated_notes else 'off'})"
                     )
                     return 0
 

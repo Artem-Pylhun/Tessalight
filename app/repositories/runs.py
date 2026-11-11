@@ -29,25 +29,36 @@ class RunRepository:
         adapter_name: str = "noop",
         model_name: str = "",
         work_item_id: int | None = None,
+        task_id: int | None = None,
         session_id: int | None = None,
         working_directory: str = "",
         prompt_text: str = "",
         status: RunStatus = RunStatus.QUEUED,
+        attempt: int = 1,
+        max_attempts: int = 1,
+        idempotency_key: str | None = None,
+        lease_owner: str | None = None,
+        heartbeat_at: str | None = None,
+        run_token_hash: str | None = None,
     ) -> Run:
         now = utc_now_iso()
         started_at = now if status == RunStatus.RUNNING else None
+        resolved_heartbeat = heartbeat_at or (now if status == RunStatus.RUNNING else None)
         cur = self._conn.execute(
             """
             INSERT INTO runs (
-                project_id, work_item_id, session_id, workflow_type,
+                project_id, work_item_id, task_id, session_id, workflow_type,
                 execution_mode, status, adapter_name, model_name,
-                working_directory, prompt_text, started_at, created_at
+                working_directory, prompt_text, attempt, max_attempts,
+                idempotency_key, lease_owner, heartbeat_at, run_token_hash,
+                started_at, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 project_id,
                 work_item_id,
+                task_id,
                 session_id,
                 str(workflow_type),
                 str(execution_mode),
@@ -56,6 +67,12 @@ class RunRepository:
                 model_name,
                 working_directory,
                 prompt_text,
+                max(1, int(attempt)),
+                max(1, int(max_attempts)),
+                idempotency_key,
+                lease_owner,
+                resolved_heartbeat,
+                run_token_hash,
                 started_at,
                 now,
             ),
@@ -63,6 +80,13 @@ class RunRepository:
         run = self.get_by_id(int(cur.lastrowid))
         assert run is not None
         return run
+
+    def get_by_idempotency_key(self, project_id: int, idempotency_key: str) -> Run | None:
+        row = self._conn.execute(
+            "SELECT * FROM runs WHERE project_id = ? AND idempotency_key = ? ORDER BY id DESC LIMIT 1",
+            (project_id, idempotency_key),
+        ).fetchone()
+        return Run.from_row(row) if row is not None else None
 
     def get_by_id(self, run_id: int) -> Run | None:
         row = self._conn.execute(
@@ -78,15 +102,44 @@ class RunRepository:
         ).fetchall()
         return [Run.from_row(row) for row in rows]
 
-    def mark_running(self, run_id: int) -> Run | None:
+    def mark_running(self, run_id: int, *, lease_owner: str | None = None) -> Run | None:
         now = utc_now_iso()
         cur = self._conn.execute(
-            "UPDATE runs SET status = 'RUNNING', started_at = COALESCE(started_at, ?) WHERE id = ?",
-            (now, run_id),
+            """
+            UPDATE runs
+            SET status = 'RUNNING',
+                started_at = COALESCE(started_at, ?),
+                lease_owner = COALESCE(?, lease_owner),
+                heartbeat_at = ?
+            WHERE id = ?
+              AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
+            """,
+            (now, lease_owner, now, run_id),
         )
         if cur.rowcount == 0:
-            return None
+            return self.get_by_id(run_id)
         return self.get_by_id(run_id)
+
+    def update_heartbeat(
+        self,
+        run_id: int,
+        *,
+        attempt: int | None = None,
+        lease_owner: str | None = None,
+        run_token_hash: str | None = None,
+    ) -> None:
+        now = utc_now_iso()
+        self._conn.execute(
+            """
+            UPDATE runs
+            SET heartbeat_at = ?,
+                attempt = COALESCE(?, attempt),
+                lease_owner = COALESCE(?, lease_owner),
+                run_token_hash = COALESCE(?, run_token_hash)
+            WHERE id = ?
+            """,
+            (now, attempt, lease_owner, run_token_hash, run_id),
+        )
 
     def finalize(
         self,
@@ -103,21 +156,23 @@ class RunRepository:
         now = utc_now_iso()
         finished_at = now if status in (RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED) else None
         clean_model = model_name.strip() if model_name else None
-        cur = self._conn.execute(
+        self._conn.execute(
             """
             UPDATE runs
             SET status = ?,
-                summary_text = ?,
+                summary_text = CASE WHEN ? != '' THEN ? ELSE summary_text END,
                 model_name = COALESCE(?, NULLIF(model_name, ''), model_name),
                 prompt_tokens = COALESCE(?, prompt_tokens),
                 completion_tokens = COALESCE(?, completion_tokens),
                 duration_ms = COALESCE(?, duration_ms),
-                error_message = ?,
+                error_message = COALESCE(?, error_message),
                 finished_at = COALESCE(?, finished_at)
             WHERE id = ?
+              AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
             """,
             (
                 str(status),
+                summary_text,
                 summary_text,
                 clean_model,
                 prompt_tokens,
@@ -128,8 +183,6 @@ class RunRepository:
                 run_id,
             ),
         )
-        if cur.rowcount == 0:
-            return None
         return self.get_by_id(run_id)
 
     def append_trace_event(

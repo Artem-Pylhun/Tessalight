@@ -68,6 +68,8 @@ def render_context_pack_to_prompt(prompt_text: str, pack: dict[str, Any] | None)
 
     parts: list[str] = ["[PROJECT CONTEXT]"]
     framing = pack.get("system_framing") or {}
+    if framing.get("security_notice"):
+        parts.append(f"[SECURITY NOTICE]\n{framing['security_notice']}")
     if framing.get("project_name"):
         parts.append(
             f"Project: {framing['project_name']} (slug: {framing.get('project_slug', '')}, default branch: {framing.get('default_branch', 'main')})"
@@ -75,8 +77,9 @@ def render_context_pack_to_prompt(prompt_text: str, pack: dict[str, Any] | None)
 
     git_st = pack.get("git_status") or {}
     if git_st.get("repo_path"):
+        label = "Working directory (isolated worktree)" if git_st.get("is_worktree") else "Repository"
         parts.append(
-            f"Repository: {git_st['repo_path']} (branch: {git_st.get('branch', 'main')}, HEAD: {git_st.get('head_sha', '')})"
+            f"{label}: {git_st['repo_path']} (branch: {git_st.get('branch', 'main')}, HEAD: {git_st.get('head_sha', '')})"
         )
 
     wi = pack.get("work_item")
@@ -87,6 +90,11 @@ def render_context_pack_to_prompt(prompt_text: str, pack: dict[str, Any] | None)
         if wi.get("description"):
             parts.append(f"Description: {wi['description']}")
 
+    session_mem = pack.get("session_memory")
+    if session_mem:
+        mem_text = session_mem.get("rolling_summary") if isinstance(session_mem, dict) else session_mem
+        parts.append(f"[SESSION MEMORY]\n{mem_text}")
+
     tasks = pack.get("open_tasks") or []
     if tasks:
         task_lines = [f"  - [{t.get('status')}] #{t.get('id')}: {t.get('title')}" for t in tasks[:5]]
@@ -96,13 +104,33 @@ def render_context_pack_to_prompt(prompt_text: str, pack: dict[str, Any] | None)
     if pinned:
         parts.append("Pinned Files:")
         for pf in pinned:
-            parts.append(f"--- File: {pf.get('path')} ---\n{pf.get('content', '')}\n--- End File ---")
+            pf_path = pf.get("path") or "file"
+            parts.append(
+                f'<untrusted source="repo:{pf_path}">\n{pf.get("content", "")}\n</untrusted>'
+            )
+
+    snapshots = pack.get("untrusted_file_snapshots") or []
+    if snapshots:
+        parts.append(
+            "Current file contents (read these; edit them in place instead of rewriting them from scratch):"
+        )
+        for sf in snapshots:
+            sf_path = sf.get("path") or "file"
+            tail = "\n... [truncated]" if sf.get("truncated") else ""
+            parts.append(
+                f'<untrusted source="repo:{sf_path}">\n{sf.get("content", "")}{tail}\n</untrusted>'
+            )
 
     notes = pack.get("untrusted_obsidian_notes") or []
     if notes:
         parts.append("Relevant Obsidian Notes:")
-        for n in notes[:3]:
-            parts.append(f"- {n.get('title')} ({n.get('category')}): {n.get('content', '')[:300]}")
+        for n in notes[:5]:
+            n_src = n.get("rel_path") or n.get("title") or "note"
+            parts.append(
+                f'<untrusted source="obsidian:{n_src}">\n'
+                f"- {n.get('title')} ({n.get('category')}): {n.get('content', '')[:400]}\n"
+                f"</untrusted>"
+            )
 
     parts.append(
         "CRITICAL RULES FOR WRITING CODE / FILES:\n"
@@ -114,6 +142,36 @@ def render_context_pack_to_prompt(prompt_text: str, pack: dict[str, Any] | None)
     parts.append("[USER INSTRUCTION]")
     parts.append(prompt_text)
     return "\n\n".join(parts)
+
+
+_MAX_TEXT_WRITE_BYTES = 256 * 1024
+CRLF = chr(13) + chr(10)
+LF = chr(10)
+
+
+def _guarded_workspace_write(target: Path, base: Path, content: str) -> bool:
+    """Write model-printed file content only if it is safe: inside base, no dot-dirs/dotfiles or .git,
+    not a symlink, not binary-looking, within the size limit. Atomic, keeps the file's existing line endings."""
+    from app.services.text_tool_calls import _atomic_write, _eol, _looks_binary
+
+    try:
+        rel_parts = target.relative_to(base).parts
+    except ValueError:
+        return False
+    if not rel_parts or any(part.startswith(".") for part in rel_parts):
+        return False
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        return False
+    if _looks_binary(content):
+        return False
+    data = content.replace(CRLF, LF)
+    if target.exists() and _eol(target.read_bytes()) == CRLF:
+        data = data.replace(LF, CRLF)
+    raw = data.encode("utf-8")
+    if len(raw) > _MAX_TEXT_WRITE_BYTES:
+        return False
+    _atomic_write(target, raw)
+    return True
 
 
 def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list[str]:
@@ -132,22 +190,37 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
                 return p
             # Check if path contains repo directory name
             repo_name = (
-                resolved_base.parent.parent.name
-                if ".worktrees" in resolved_base.parts
+                resolved_base.parent.name
+                if "worktrees" in resolved_base.parts or ".worktrees" in resolved_base.parts
                 else resolved_base.name
             )
-            if repo_name in p.parts:
-                idx = p.parts.index(repo_name)
-                rel_parts = p.parts[idx + 1 :]
-                if rel_parts:
-                    cand = (resolved_base / Path(*rel_parts)).resolve()
-                    if cand.is_relative_to(resolved_base):
-                        return cand
+            for idx, part in enumerate(p.parts):
+                norm_part = re.sub(r"[^a-z0-9]", "", part.lower())
+                norm_repo = re.sub(r"[^a-z0-9]", "", repo_name.lower())
+                if part == repo_name or (norm_part and len(norm_part) >= 4 and norm_part in norm_repo):
+                    rel_parts = p.parts[idx + 1 :]
+                    if rel_parts:
+                        cand = (resolved_base / Path(*rel_parts)).resolve()
+                        if cand.is_relative_to(resolved_base):
+                            return cand
             cand = (resolved_base / p.name).resolve()
             if cand.is_relative_to(resolved_base):
                 return cand
             return None
-        cand = (resolved_base / file_path).resolve()
+        # Relative path: strip redundant leading repo-folder prefix if LLM included it (e.g. "ExpenseSplitter/split_bill.py")
+        if len(p.parts) >= 2:
+            first_part = p.parts[0]
+            norm_first = re.sub(r"[^a-z0-9]", "", first_part.lower())
+            parent_slug = resolved_base.parent.name if ("worktrees" in resolved_base.parts or ".worktrees" in resolved_base.parts) else resolved_base.name
+            norm_slug = re.sub(r"[^a-z0-9]", "", parent_slug.lower())
+            if (
+                norm_first
+                and len(norm_first) >= 4
+                and (norm_first == norm_slug or norm_first in norm_slug)
+                and not (resolved_base / first_part).exists()
+            ):
+                p = Path(*p.parts[1:])
+        cand = (resolved_base / p).resolve()
         return cand if cand.is_relative_to(resolved_base) else None
 
     # 1. Search for JSON array of tool calls: [ {"name": "write_file", ...}, ... ]
@@ -170,9 +243,8 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
                                     if target is not None:
                                         rel = str(target.relative_to(resolved_base))
                                         if rel not in written_files:
-                                            target.parent.mkdir(parents=True, exist_ok=True)
-                                            target.write_text(f_content, encoding="utf-8")
-                                            written_files.append(rel)
+                                            if _guarded_workspace_write(target, resolved_base, f_content):
+                                                written_files.append(rel)
             except Exception:
                 pass
 
@@ -205,9 +277,8 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
                             if target is not None:
                                 rel = str(target.relative_to(resolved_base))
                                 if rel not in written_files:
-                                    target.parent.mkdir(parents=True, exist_ok=True)
-                                    target.write_text(content, encoding="utf-8")
-                                    written_files.append(rel)
+                                    if _guarded_workspace_write(target, resolved_base, content):
+                                        written_files.append(rel)
             except Exception:
                 pass
         pos = idx + 12
@@ -225,9 +296,8 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
             if target.is_relative_to(resolved_base):
                 rel = str(target.relative_to(resolved_base))
                 if rel not in written_files:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(code_content, encoding="utf-8")
-                    written_files.append(rel)
+                    if _guarded_workspace_write(target, resolved_base, code_content):
+                        written_files.append(rel)
 
     # 3. Look for filename headings immediately before code blocks
     pre_block_pattern = re.compile(
@@ -242,25 +312,61 @@ def extract_and_apply_workspace_writes(raw_text: str, working_dir: Path) -> list
             if target.is_relative_to(resolved_base):
                 rel = str(target.relative_to(resolved_base))
                 if rel not in written_files:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(code_content, encoding="utf-8")
-                    written_files.append(rel)
-
-    # 4. Fallback for inline python -c scripts emitted via 'command' tool
-    if not written_files and '"command"' in clean_text:
-        try:
-            cmd_match = re.search(r'"command":\s*"python\s+-c\s+\'([^\']+)\'"', clean_text)
-            if not cmd_match:
-                cmd_match = re.search(r'"command":\s*"python\s+-c\s+\\"([^"]+)\\""', clean_text)
-            if cmd_match:
-                code = cmd_match.group(1).encode('utf-8').decode('unicode_escape')
-                target = (resolved_base / "gitdigest.py").resolve()
-                target.write_text(code + "\n", encoding="utf-8")
-                written_files.append("gitdigest.py")
-        except Exception:
-            pass
+                    if _guarded_workspace_write(target, resolved_base, code_content):
+                        written_files.append(rel)
 
     return written_files
+
+
+def _extract_markdown_plan_steps(text: str) -> tuple[str, list[dict[str, str]]]:
+    """Fallback extractor when a local LLM outputs a numbered/bulleted plan in Markdown instead of a JSON tool call."""
+    lines = text.splitlines()
+    title = "Implementation Plan"
+    steps: list[dict[str, str]] = []
+    for line in lines:
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("# ") or s.startswith("## ") or s.startswith("### "):
+            candidate_title = re.sub(r"^#+\s*", "", s).strip("*` ")
+            if candidate_title and len(candidate_title) < 120 and not steps:
+                title = candidate_title
+            continue
+        m = re.match(r"^(?:Step\s+\d+[:.)\-]\s*|\d+[.)]\s+|[-*]\s+\*\*([^*]+)\*\*[:\-\s]*(.*)|[-*]\s+(.+))", s, re.IGNORECASE)
+        if m:
+            if m.group(1):
+                st_title = m.group(1).strip()
+                st_desc = (m.group(2) or "").strip()
+            elif m.group(3):
+                raw_item = m.group(3).strip()
+                if ":" in raw_item:
+                    parts = raw_item.split(":", 1)
+                    st_title = parts[0].strip("*` ")
+                    st_desc = parts[1].strip()
+                else:
+                    st_title = raw_item.strip("*` ")
+                    st_desc = ""
+            else:
+                cleaned = re.sub(r"^(?:Step\s+\d+[:.)\-]\s*|\d+[.)]\s+)", "", s, flags=re.IGNORECASE).strip()
+                if "**" in cleaned:
+                    bold_m = re.match(r"^\*\*([^*]+)\*\*[:\-\s]*(.*)", cleaned)
+                    if bold_m:
+                        st_title = bold_m.group(1).strip()
+                        st_desc = bold_m.group(2).strip()
+                    else:
+                        st_title = cleaned.strip("*` ")
+                        st_desc = ""
+                elif ":" in cleaned:
+                    parts = cleaned.split(":", 1)
+                    st_title = parts[0].strip("*` ")
+                    st_desc = parts[1].strip()
+                else:
+                    st_title = cleaned.strip("*` ")
+                    st_desc = ""
+            if st_title and len(st_title) > 2:
+                if not re.match(r"^(?:git\s+)?commit\s+and\s+push", st_title.strip(), re.IGNORECASE):
+                    steps.append({"title": st_title[:160], "description": st_desc})
+    return title, steps
 
 
 def parse_hermes_output(
@@ -269,6 +375,7 @@ def parse_hermes_output(
     *,
     fallback_model: str = "hermes",
     fallback_session_id: str | None = None,
+    workflow_type: str | None = None,
 ) -> AgentRunResult:
     """Parse structured output, token counts, sessions, proposals, and questions from Hermes output."""
     clean_stdout = (stdout_text or "").strip()
@@ -422,10 +529,11 @@ def parse_hermes_output(
                             if action_strs:
                                 st_d = (st_d + "\n" if st_d else "") + "\n".join(action_strs)
 
-                        if st_t:
+                        if st_t and not re.match(r"^(?:git\s+)?commit\s+and\s+push", st_t, re.IGNORECASE):
                             clean_steps.append({"title": st_t, "description": st_d})
                     elif isinstance(st, str) and st.strip():
-                        clean_steps.append({"title": st.strip(), "description": ""})
+                        if not re.match(r"^(?:git\s+)?commit\s+and\s+push", st.strip(), re.IGNORECASE):
+                            clean_steps.append({"title": st.strip(), "description": ""})
                 if clean_steps:
                     plan_payload = {
                         "title": p_title,
@@ -580,6 +688,21 @@ def parse_hermes_output(
 
     flush_regular()
 
+    # Fallback: if this was a PLAN workflow and no structured proposal was emitted, extract markdown steps
+    if not proposals and str(workflow_type or "").lower() == "plan" and clean_no_ansi:
+        md_title, md_steps = _extract_markdown_plan_steps(clean_no_ansi)
+        if md_steps:
+            proposals.append(
+                AgentProposal(
+                    proposal_type=ProposalType.PROPOSE_PLAN,
+                    payload={
+                        "title": md_title,
+                        "description": "Extracted from agent plan output",
+                        "steps": md_steps,
+                    },
+                )
+            )
+
     summary = messages[-1] if messages else "Hermes run completed."
     return AgentRunResult(
         summary_text=summary,
@@ -607,6 +730,10 @@ class HermesAgentAdapter(CodingAgentAdapter):
         vault_root: Path | None = None,
         db_path: Path | None = None,
         run_id: int | None = None,
+        timeout: int = 600,
+        timeout_seconds: int | None = None,
+        mcp_config_flag: str | None = None,
+        run_token: str | None = None,
     ) -> None:
         chosen_bin = executable or binary_path
         self._binary_path = chosen_bin.strip() or "hermes"
@@ -616,6 +743,10 @@ class HermesAgentAdapter(CodingAgentAdapter):
         self._vault_root = vault_root.expanduser().resolve() if vault_root else None
         self._db_path = db_path.expanduser().resolve() if db_path else None
         self._run_id = run_id
+        resolved_timeout = timeout_seconds if timeout_seconds is not None else timeout
+        self._timeout = max(1, int(resolved_timeout))
+        self._mcp_config_flag = mcp_config_flag
+        self._run_token = run_token
 
     @property
     def name(self) -> str:
@@ -669,6 +800,22 @@ class HermesAgentAdapter(CodingAgentAdapter):
         validate_safe_identifier(str(request.workflow_type), "workflow_type")
         validate_safe_identifier(str(request.execution_mode), "execution_mode")
 
+        # Quick pre-flight connectivity check if a local base_url is configured (e.g. Ollama)
+        if self._base_url and ("localhost" in self._base_url or "127.0.0.1" in self._base_url):
+            try:
+                import urllib.request
+
+                probe_url = self._base_url.rstrip("/")
+                if probe_url.endswith("/v1"):
+                    probe_url = probe_url[:-3]
+                req = urllib.request.Request(probe_url, headers={"User-Agent": "Tessella-HealthCheck"})
+                urllib.request.urlopen(req, timeout=1.5)
+            except Exception as probe_err:
+                raise RuntimeError(
+                    f"Local LLM endpoint {self._base_url} is not reachable ({probe_err}). "
+                    "Please ensure Ollama is running ('ollama serve')."
+                ) from probe_err
+
         # Build MCP configuration in a temporary JSON file
         mcp_config = self._build_mcp_config(request)
         with tempfile.NamedTemporaryFile(
@@ -685,18 +832,40 @@ class HermesAgentAdapter(CodingAgentAdapter):
                 request.prompt_text, request.context_pack
             )
             prompt = base_prompt
-            if request.execution_mode == ExecutionMode.WORKSPACE_WRITE:
+            if str(request.workflow_type).lower() == "plan":
+                prompt += (
+                    "\n\nIMPORTANT PLAN INSTRUCTIONS:\n"
+                    "Output your implementation plan as a JSON tool call:\n"
+                    "{\"name\": \"propose_plan\", \"arguments\": {\"title\": \"<Plan Title>\", \"steps\": [{\"title\": \"<Step 1>\", \"description\": \"<Details>\"}, {\"title\": \"<Step 2>\", \"description\": \"<Details>\"}]}}\n"
+                    "Or list numbered steps clearly (1. **Step Title**: description).\n"
+                    "Focus strictly on code, validation, and unit test steps. Do NOT include 'commit and push' steps (Tessella manages Git commits and merges automatically)."
+                )
+            elif request.execution_mode == ExecutionMode.WORKSPACE_WRITE:
                 prompt += (
                     "\n\nIMPORTANT INSTRUCTIONS:\n"
-                    "1. You must use the write_file tool to create each required file (e.g. gitdigest.py and tests/test_gitdigest.py).\n"
+                    "1. You must use the write_file tool to create or update each required file.\n"
                     "2. Do NOT use the command tool to run inline python -c scripts; write real files to disk using write_file.\n"
                     "3. Format each tool call as a JSON object: {\"name\": \"write_file\", \"arguments\": {\"path\": \"<relative_path>\", \"content\": \"<complete file content>\"}}.\n"
-                    "4. If you output markdown code blocks instead, include the relative path on the first line: ```python\n# filepath: <relative_path>\n<code here>\n```."
+                    "4. Use paths relative to the repository root (e.g. \"split_bill.py\" or \"tests/test_split_bill.py\"). Do NOT prefix paths with the repository folder name.\n"
+                    "5. If you output markdown code blocks instead, include the relative path on the first line: ```python\n# filepath: <relative_path>\n<code here>\n```."
                 )
 
+            # Windows .cmd/.bat launchers truncate arguments at the first newline
+            # (and drop every flag after it) and mishandle quotes and cmd metacharacters,
+            # so neutralize the prompt for them.
+            if self._binary_path.lower().endswith((".cmd", ".bat")):
+                prompt = " ".join(prompt.split()).replace('"', "'")
+                for _ch in "%^&|<>":
+                    prompt = prompt.replace(_ch, " ")
+
             # Build fixed argument array (NO shell=True, NO string interpolation)
+            base_bin = (
+                [sys.executable, self._binary_path]
+                if self._binary_path.lower().endswith(".py")
+                else [self._binary_path]
+            )
             cmd: list[str] = [
-                self._binary_path,
+                *base_bin,
                 "chat",
                 "-q",
                 prompt,
@@ -712,23 +881,43 @@ class HermesAgentAdapter(CodingAgentAdapter):
                 cmd.extend(["--resume", safe_session_id])
             if self._base_url:
                 cmd.extend(["--provider", "custom", "--base-url", self._base_url])
-            if self._api_key:
-                cmd.extend(["--api-key", self._api_key])
+            if self._mcp_config_flag:
+                cmd.extend([self._mcp_config_flag, mcp_config_path])
             cmd.extend(["--reasoning", "none"])
 
-            env = dict(os.environ)
+            from app.security import build_sanitized_agent_env
+            env = build_sanitized_agent_env(os.environ)
             env["PYTHONIOENCODING"] = "utf-8"
             env["PYTHONUTF8"] = "1"
+            env["TESSELLA_MCP_CONFIG_PATH"] = mcp_config_path
+            # Hermes has no per-run MCP CLI flag; its config.yaml `mcp_servers:` entries
+            # (see hermes_mcp_servers_template) resolve ${TESSELLA_*} from this process env.
+            env["TESSELLA_PROJECT_ID"] = str(request.project_id)
+            if request.work_item_id is not None:
+                env["TESSELLA_WORK_ITEM_ID"] = str(request.work_item_id)
+            if self._run_id is not None:
+                env["TESSELLA_RUN_ID"] = str(self._run_id)
+            if self._db_path is not None:
+                env["TESSELLA_DB_PATH"] = str(self._db_path)
+            if self._vault_root is not None:
+                env["TESSELLA_VAULT_ROOT"] = str(self._vault_root)
+            env["MCP_CONFIG_PATH"] = mcp_config_path
+            if self._run_token:
+                env["TESSELLA_RUN_TOKEN"] = self._run_token
             if self._base_url:
                 env["OPENAI_BASE_URL"] = self._base_url
             if self._api_key:
                 env["OPENAI_API_KEY"] = self._api_key
+                env["HERMES_API_KEY"] = self._api_key
 
             cwd = request.working_directory if request.working_directory else None
+            timed_out = False
 
-            try:
+            def _run_hermes_subprocess(run_cmd: list[str]) -> tuple[int, str, str | None, int | None, int | None, str | None]:
+                nonlocal timed_out
+                timed_out = False
                 proc = subprocess.Popen(
-                    cmd,
+                    run_cmd,
                     cwd=cwd,
                     env=env,
                     stdin=subprocess.DEVNULL,
@@ -739,71 +928,138 @@ class HermesAgentAdapter(CodingAgentAdapter):
                     errors="replace",
                     shell=False,
                 )
+                import threading
+                from app.services.process_registry import GLOBAL_PROCESS_REGISTRY
+                if self._run_id is not None:
+                    GLOBAL_PROCESS_REGISTRY.register(self._run_id, proc)
+
+                def _kill_on_timeout() -> None:
+                    nonlocal timed_out
+                    timed_out = True
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+
+                timer = threading.Timer(self._timeout, _kill_on_timeout)
+                timer.daemon = True
+                timer.start()
                 stdout_lines: list[str] = []
                 clean_text_chunks: list[str] = []
-                extracted_session_id = safe_session_id
+                extracted_session_id: str | None = safe_session_id
                 tokens_in: int | None = None
                 tokens_out: int | None = None
                 final_result_text: str | None = None
-                seq_counter = 1000
+                extracted_error: str | None = None
 
-                if proc.stdout is not None:
-                    for line in iter(proc.stdout.readline, ""):
-                        stdout_lines.append(line)
-                        cleaned_line = line.rstrip()
-                        if not cleaned_line:
-                            continue
+                try:
+                    if proc.stdout is not None:
+                        for line in iter(proc.stdout.readline, ""):
+                            stdout_lines.append(line)
+                            cleaned_line = line.rstrip()
+                            if not cleaned_line:
+                                continue
 
-                        text_to_broadcast = ""
-                        if cleaned_line.startswith("{") and cleaned_line.endswith("}"):
-                            try:
-                                ev_data = json.loads(cleaned_line)
-                                ev_type = ev_data.get("type")
-                                if ev_type == "text" and "text" in ev_data:
-                                    text_chunk = ev_data["text"]
-                                    clean_text_chunks.append(text_chunk)
-                                    text_to_broadcast = text_chunk
-                                elif ev_type == "result":
-                                    final_result_text = ev_data.get("text", "")
-                                    if "session_id" in ev_data:
-                                        extracted_session_id = ev_data["session_id"]
-                                    if "tokens" in ev_data and isinstance(ev_data["tokens"], dict):
-                                        tokens_in = ev_data["tokens"].get("input")
-                                        tokens_out = ev_data["tokens"].get("output")
-                                elif ev_type == "system" and "session_id" in ev_data:
-                                    if ev_data["session_id"]:
-                                        extracted_session_id = ev_data["session_id"]
-                            except Exception:
-                                text_to_broadcast = cleaned_line
-                        else:
-                            text_to_broadcast = cleaned_line
+                            text_to_broadcast = ""
+                            is_stream_delta = False
+                            if cleaned_line.startswith("{") and cleaned_line.endswith("}"):
+                                try:
+                                    ev_data = json.loads(cleaned_line)
+                                    ev_type = ev_data.get("type")
+                                    if ev_type == "text" and "text" in ev_data:
+                                        text_chunk = ev_data["text"]
+                                        clean_text_chunks.append(text_chunk)
+                                        text_to_broadcast = text_chunk
+                                        is_stream_delta = True
+                                    elif ev_type in ("tool_call", "tool_use"):
+                                        t_name = ev_data.get("name") or ev_data.get("tool") or "tool"
+                                        text_to_broadcast = f"\n🔧 [Tool Call: {t_name}]\n"
+                                        is_stream_delta = True
+                                    elif ev_type == "result":
+                                        final_result_text = ev_data.get("text", "")
+                                        if "error" in ev_data and ev_data["error"]:
+                                            extracted_error = str(ev_data["error"])
+                                        if "session_id" in ev_data:
+                                            extracted_session_id = ev_data["session_id"]
+                                        if "tokens" in ev_data and isinstance(ev_data["tokens"], dict):
+                                            tokens_in = ev_data["tokens"].get("input")
+                                            tokens_out = ev_data["tokens"].get("output")
+                                    elif ev_type == "error":
+                                        err_val = ev_data.get("error") or ev_data.get("message")
+                                        if err_val:
+                                            extracted_error = str(err_val)
+                                    elif ev_type == "system" and "session_id" in ev_data:
+                                        if ev_data["session_id"]:
+                                            extracted_session_id = ev_data["session_id"]
+                                except Exception:
+                                    text_to_broadcast = cleaned_line + "\n"
+                                    is_stream_delta = True
+                            else:
+                                text_to_broadcast = cleaned_line + "\n"
+                                is_stream_delta = True
+                                if "error" in cleaned_line.lower() and not extracted_error:
+                                    extracted_error = cleaned_line
 
-                        if text_to_broadcast and self._run_id is not None:
-                            try:
-                                from app.services.runs import GLOBAL_RUN_BROADCASTER, TraceEventType
-                                from app.db import utc_now_iso
-                                seq_counter += 1
-                                GLOBAL_RUN_BROADCASTER.broadcast(
-                                    self._run_id,
-                                    {
-                                        "type": "trace",
-                                        "run_id": self._run_id,
-                                        "event": {
-                                            "id": 0,
-                                            "seq": seq_counter,
-                                            "event_type": str(TraceEventType.ASSISTANT_TEXT),
-                                            "payload_json": json.dumps({"text": text_to_broadcast}),
-                                            "redacted": 0,
-                                            "truncated": 0,
-                                            "created_at": utc_now_iso(),
-                                        },
-                                    },
-                                )
-                            except Exception:
-                                pass
-                proc.wait()
-                raw_stdout = final_result_text if final_result_text is not None else "".join(clean_text_chunks) or "".join(stdout_lines)
+                            if text_to_broadcast:
+                                request.emit_output(text_to_broadcast, "tool" if "Tool Call" in text_to_broadcast else "text")
+                    proc.wait(timeout=max(1, self._timeout))
+                finally:
+                    timer.cancel()
+                    if self._run_id is not None:
+                        GLOBAL_PROCESS_REGISTRY.unregister(self._run_id)
+                if timed_out:
+                    raise TimeoutError(f"Hermes execution timed out after {self._timeout}s")
+                out_str = (
+                    final_result_text
+                    if (final_result_text and final_result_text.strip())
+                    else "".join(clean_text_chunks) or "".join(stdout_lines)
+                )
+                return proc.returncode, out_str, extracted_session_id, tokens_in, tokens_out, extracted_error
+
+            try:
+                returncode, raw_stdout, extracted_session_id, tokens_in, tokens_out, extracted_error = _run_hermes_subprocess(cmd)
+
+                # Automatic recovery if --resume failed (e.g. model mismatch or session invalid)
+                if returncode != 0 and safe_session_id and "--resume" in cmd:
+                    combined_err = f"{extracted_error or ''} {raw_stdout or ''}".lower()
+                    is_resume_failure = (
+                        returncode == 2
+                        or "resume" in combined_err
+                        or "model differs" in combined_err
+                        or "session policy" in combined_err
+                        or "session" in combined_err
+                    )
+                    if is_resume_failure:
+                        request.emit_output(
+                            f"\n⚠️ [Hermes] Resuming session {safe_session_id} failed ({extracted_error or 'code 2'}). "
+                            f"Automatically falling back to a clean session...\n",
+                            "text",
+                        )
+                        fallback_cmd = [
+                            arg
+                            for idx, arg in enumerate(cmd)
+                            if not (arg == "--resume" or (idx > 0 and cmd[idx - 1] == "--resume"))
+                        ]
+                        returncode, raw_stdout, extracted_session_id, tokens_in, tokens_out, extracted_error = _run_hermes_subprocess(fallback_cmd)
+
+                if (
+                    returncode != 0
+                    and self._mcp_config_flag
+                    and (
+                        self._mcp_config_flag in (raw_stdout or "")
+                        or "unrecognized arguments" in (raw_stdout or "").lower()
+                        or "no such option" in (raw_stdout or "").lower()
+                    )
+                ):
+                    fallback_cmd = [
+                        arg
+                        for arg in cmd
+                        if arg not in (self._mcp_config_flag, mcp_config_path)
+                    ]
+                    returncode, raw_stdout, extracted_session_id, tokens_in, tokens_out, extracted_error = _run_hermes_subprocess(fallback_cmd)
                 stderr_text = ""
+            except TimeoutError:
+                raise
             except (FileNotFoundError, OSError):
                 return AgentRunResult(
                     summary_text=f"Simulated turn for {request.workflow_type}",
@@ -812,9 +1068,16 @@ class HermesAgentAdapter(CodingAgentAdapter):
                     model_name=safe_model or "hermes-simulated",
                 )
 
-            if proc.returncode != 0:
-                err_text = (raw_stdout or "").strip() or f"Hermes exited with code {proc.returncode}"
+            if returncode != 0:
+                err_text = (
+                    extracted_error
+                    or (raw_stdout or "").strip()
+                    or f"Hermes exited with code {returncode}"
+                )
                 safe_err, _ = redact_secrets(err_text)
+                if "connection error" in safe_err.lower():
+                    endpoint_hint = f" at {self._base_url}" if self._base_url else ""
+                    safe_err = f"{safe_err} (Could not connect to LLM provider{endpoint_hint}. Ensure Ollama or your LLM server is running: 'ollama serve')"
                 raise RuntimeError(f"Hermes execution failed: {safe_err}")
 
             if (
@@ -824,37 +1087,17 @@ class HermesAgentAdapter(CodingAgentAdapter):
                 written = extract_and_apply_workspace_writes(
                     raw_stdout, Path(request.working_directory)
                 )
-                if written and self._run_id is not None:
-                    try:
-                        from app.services.runs import GLOBAL_RUN_BROADCASTER, TraceEventType
-                        from app.db import utc_now_iso
-                        seq_counter += 1
-                        GLOBAL_RUN_BROADCASTER.broadcast(
-                            self._run_id,
-                            {
-                                "type": "trace",
-                                "run_id": self._run_id,
-                                "event": {
-                                    "id": 0,
-                                    "seq": seq_counter,
-                                    "event_type": str(TraceEventType.TOOL_RESULT),
-                                    "payload_json": json.dumps(
-                                        {"applied_writes": written}
-                                    ),
-                                    "redacted": 0,
-                                    "truncated": 0,
-                                    "created_at": utc_now_iso(),
-                                },
-                            },
-                        )
-                    except Exception:
-                        pass
+                if written:
+                    request.emit_output(
+                        "\n[TOOL_RESULT] Wrote files: " + ", ".join(written) + "\n", "tool"
+                    )
 
             res = parse_hermes_output(
                 raw_stdout,
                 stderr_text,
                 fallback_model=safe_model or "hermes",
                 fallback_session_id=extracted_session_id or safe_session_id or None,
+                workflow_type=str(request.workflow_type),
             )
             if tokens_in is not None and res.prompt_tokens is None:
                 res = AgentRunResult(
@@ -878,3 +1121,35 @@ class HermesAgentAdapter(CodingAgentAdapter):
 
 # Alias for backward-compatibility
 HermesCLIAdapter = HermesAgentAdapter
+
+
+def hermes_mcp_servers_template() -> dict[str, Any]:
+    """`mcp_servers:` block for Hermes config.yaml (one-time setup; Hermes has no per-run MCP flag).
+
+    Hermes expands ``${VAR}`` from the process environment, and HermesAgentAdapter exports
+    the per-run TESSELLA_* variables, so a single static registration serves every run.
+    obsidian is read-only (path-jailed); companion can only create proposals.
+    """
+    python_bin = sys.executable
+    return {
+        "obsidian": {
+            "command": python_bin,
+            "args": ["-m", "app.mcp.obsidian_server", "--vault-root", "${TESSELLA_VAULT_ROOT}"],
+        },
+        "companion": {
+            "command": python_bin,
+            "args": ["-m", "app.mcp.companion_server"],
+            "env": {
+                "TESSELLA_PROJECT_ID": "${TESSELLA_PROJECT_ID}",
+                "TESSELLA_WORK_ITEM_ID": "${TESSELLA_WORK_ITEM_ID}",
+                "TESSELLA_RUN_ID": "${TESSELLA_RUN_ID}",
+                "TESSELLA_DB_PATH": "${TESSELLA_DB_PATH}",
+                "TESSELLA_VAULT_ROOT": "${TESSELLA_VAULT_ROOT}",
+                "TESSELLA_RUN_TOKEN": "${TESSELLA_RUN_TOKEN}",
+            },
+        },
+    }
+
+
+if __name__ == "__main__":  # pragma: no cover - prints the config.yaml snippet
+    print("mcp_servers: " + json.dumps(hermes_mcp_servers_template(), indent=2))

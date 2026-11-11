@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+import json
 import sqlite3
 
 from app.models import Task, TaskStatus, utc_now_iso
@@ -20,15 +22,20 @@ class TaskRepository:
         work_item_id: int | None = None,
         status: TaskStatus = TaskStatus.OPEN,
         source_approval_id: int | None = None,
+        files_hint: Sequence[str] = (),
+        acceptance_criteria: str = "",
+        depends_on: Sequence[int] = (),
     ) -> Task:
         now = utc_now_iso()
         cur = self._conn.execute(
             """
             INSERT INTO tasks (
                 project_id, work_item_id, title, description,
-                status, source_approval_id, created_at, updated_at
+                status, source_approval_id,
+                files_hint_json, acceptance_criteria, depends_on_json,
+                created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 project_id,
@@ -37,6 +44,9 @@ class TaskRepository:
                 description,
                 str(status),
                 source_approval_id,
+                json.dumps([str(f).strip() for f in files_hint if str(f).strip()]),
+                acceptance_criteria.strip(),
+                json.dumps([int(d) for d in depends_on]),
                 now,
                 now,
             ),

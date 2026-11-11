@@ -159,3 +159,50 @@ def test_trace_inspector_json_mode(
     assert data["run"]["id"] == run.id
     assert len(data["traces"]) == 1
     assert "JSON text" in data["traces"][0]["payload_json"]
+
+
+def test_dashboard_context_latest_run_traces_and_inspector_modal(
+    db_conn: sqlite3.Connection,
+    settings: Settings,
+) -> None:
+    from app.api.deps import build_dashboard_context, templates
+
+    proj = ProjectService(db_conn, settings).register_project(
+        name="Dashboard Trace Test", repo_path="$CODE_ROOT/p_dash_trace", focus=True
+    )
+    runs = RunService(db_conn, settings=settings)
+    run = runs.create_run(
+        project_id=proj.id,
+        workflow_type=WorkflowType.ASK,
+        execution_mode=ExecutionMode.READ_ONLY,
+        prompt_text="Dashboard trace question",
+        start_immediately=True,
+    )
+    runs.record_trace(run.id, TraceEventType.CONTEXT_PACK, {"files": ["main.py"]})
+    runs.record_trace(run.id, TraceEventType.ASSISTANT_TEXT, {"text": "Dashboard trace answer."})
+    runs._repo.finalize(
+        run.id,
+        status=RunStatus.COMPLETED,
+        summary_text="Finished dashboard run",
+    )
+
+    ctx = build_dashboard_context(db_conn, settings)
+    assert "latest_run_traces" in ctx
+    assert len(ctx["latest_run_traces"]) == 2
+    assert str(ctx["latest_run_traces"][0].event_type) in ("CONTEXT_PACK", "context_pack")
+    assert str(ctx["latest_run_traces"][1].event_type) in ("ASSISTANT_TEXT", "assistant_text")
+
+    # Render dashboard template and verify inspector modal and inspect elements
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/",
+        "headers": [(b"accept", b"text/html")],
+    }
+    req = Request(scope)
+    html = templates.get_template("dashboard.html").render({**ctx, "request": req})
+    assert 'id="run-inspector-modal"' in html
+    assert 'id="runs-panel"' in html
+    assert 'openRunInspectorModal' in html
+    assert f'hx-get="/runs/{run.id}/inspect"' in html
+    assert 'Inspect Full Trace' in html

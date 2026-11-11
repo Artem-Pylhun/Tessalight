@@ -9,7 +9,7 @@
 <details class="client-intake-details">
   <summary class="client-intake-summary">
     <span>📋 Client Feature Intake &amp; Architecture Pre-Planning</span>
-    <span class="muted" style="font-size: 0.75rem; font-weight: normal;">Paste raw client specs &rarr; AI plans first before any worktree/code</span>
+    <span class="muted" style="font-size: var(--fs-xs); font-weight: normal;">Paste raw client specs &rarr; AI plans first before any worktree/code</span>
   </summary>
   <div class="client-intake-body">
     <form method="post" action="/work-items" hx-post="/work-items" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals">
@@ -28,7 +28,7 @@
         <textarea name="description" class="spec-textarea" placeholder="Paste full client requirements, user stories, architecture constraints, API contracts, or acceptance criteria here..."></textarea>
       </div>
       <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
-        <div class="muted" style="font-size: 0.75rem;">
+        <div class="muted" style="font-size: var(--fs-xs);">
           💡 <strong>Safe Pre-Planning:</strong> Analyzes repo read-only and posts an architectural plan to the Approval Queue. No worktrees or code modified until approved.
         </div>
         <div style="display: flex; gap: 0.5rem;">
@@ -78,11 +78,12 @@
         <strong class="wi-title">{{ wi.title }}</strong>
         <span class="tag kind-{{ wi.kind }}">{{ wi.kind }}</span>
         <form class="status-select-form" method="post" action="/work-items/{{ wi.id }}/transition" hx-post="/work-items/{{ wi.id }}/transition" hx-target="#work-items-panel" hx-swap="innerHTML" style="margin: 0; display: inline-flex;">
+          <input type="hidden" name="flexible" value="1">
           <div class="status-pill status-pill-{{ wi.status | lower }}" title="Click to change ticket status">
             <span class="status-dot status-dot-{{ wi.status | lower }}"></span>
             <select name="to_status" class="status-dropdown" onchange="if(this.value){this.form.requestSubmit();}">
               <option value="" disabled selected>{{ wi.status.replace('_', ' ') | title }}</option>
-              {% for next_state in allowed_transitions.get(wi.id, ()) %}
+              {% for next_state in ['BACKLOG', 'PLANNING', 'READY', 'IN_PROGRESS', 'READY_FOR_REVIEW', 'DONE', 'ABANDONED'] if next_state != wi.status %}
               <option value="{{ next_state }}">&rarr; Move to {{ next_state.replace('_', ' ') | title }}</option>
               {% endfor %}
             </select>
@@ -91,13 +92,13 @@
       </div>
 
       {% if wi.status == 'DONE' %}
-      <div class="wi-done-badge-strip" style="display: flex; align-items: center; justify-content: space-between; margin-top: 0.4rem; padding: 0.35rem 0.65rem; background: rgba(40, 167, 69, 0.08); border: 1px solid rgba(40, 167, 69, 0.25); border-radius: 4px; font-size: 0.78rem;">
+      <div class="wi-done-badge-strip" style="display: flex; align-items: center; justify-content: space-between; margin-top: 0.4rem; padding: 0.35rem 0.65rem; background: rgba(40, 167, 69, 0.08); border: 1px solid rgba(40, 167, 69, 0.25); border-radius: 4px; font-size: var(--fs-sm);">
         <span style="color: #4ade80; font-weight: 600;">&#10004; Completed &amp; Merged into {{ focused_project.default_branch }}</span>
         {% set wi_task_list = (wi_tasks.get(wi.id) if (wi_tasks is defined and wi_tasks) else []) or [] %}
-        <span class="muted" style="font-size: 0.72rem;">{{ wi_task_list | length }} task(s) completed</span>
+        <span class="muted" style="font-size: var(--fs-xs);">{{ wi_task_list | length }} task(s) completed</span>
       </div>
 
-      <details class="wi-done-history-details" style="margin-top: 0.4rem; font-size: 0.76rem;">
+      <details class="wi-done-history-details" style="margin-top: 0.4rem; font-size: var(--fs-xs);">
         <summary style="cursor: pointer; color: var(--accent); user-select: none; padding: 0.2rem 0;">
           &#128065; View Completed Spec, Tasks Checklist &amp; Agent Output &darr;
         </summary>
@@ -106,8 +107,8 @@
 
       {% if wi.description %}
       <div class="wi-spec-container" style="margin: 0.45rem 0;">
-        <details class="wi-spec-details" {% if wi.status != 'DONE' and wi.description | length < 250 %}open{% endif %} style="background: rgba(0,0,0,0.22); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0.4rem 0.65rem; font-size: 0.82rem;">
-          <summary style="cursor: pointer; color: var(--text-secondary); font-weight: 600; font-size: 0.76rem; user-select: none;">
+        <details class="wi-spec-details" {% if wi.status != 'DONE' and wi.description | length < 250 %}open{% endif %} style="background: var(--hover); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0.4rem 0.65rem; font-size: var(--fs-sm);">
+          <summary style="cursor: pointer; color: var(--text-secondary); font-weight: 600; font-size: var(--fs-xs); user-select: none;">
             📋 Client Specification &amp; Requirements
           </summary>
           <div style="margin-top: 0.4rem; white-space: pre-wrap; color: var(--text); font-family: inherit; line-height: 1.45;">{{ wi.description }}</div>
@@ -126,7 +127,7 @@
       {% endif %}
 
       {# Pinned Context Files Section #}
-      <div class="pinned-files-bar" style="margin: 0.4rem 0; font-size: 0.8rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem;">
+      <div class="pinned-files-bar" style="margin: 0.4rem 0; font-size: var(--fs-sm); display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem;">
         <span class="muted" style="font-weight: 500;">&#128204; Pinned Context:</span>
         {% if wi.pinned_files %}
           {% for pf in wi.pinned_files %}
@@ -134,50 +135,120 @@
             <code>{{ pf }}</code>
             <form method="post" action="/work-items/{{ wi.id }}/unpin-file" hx-post="/work-items/{{ wi.id }}/unpin-file" hx-target="#work-items-panel" hx-swap="innerHTML" style="display: inline; margin: 0;">
               <input type="hidden" name="file_path" value="{{ pf }}">
-              <button type="submit" class="btn-icon" style="background: none; border: none; color: #ff6b6b; cursor: pointer; padding: 0 0.15rem; font-size: 0.75rem;" title="Unpin file">&times;</button>
+              <button type="submit" class="btn-icon" style="background: none; border: none; color: #ff6b6b; cursor: pointer; padding: 0 0.15rem; font-size: var(--fs-xs);" title="Unpin file">&times;</button>
             </form>
           </span>
           {% endfor %}
         {% else %}
-          <span class="muted" style="font-style: italic; font-size: 0.75rem;">None (pin 1-3 key files to enrich agent context)</span>
+          <span class="muted" style="font-style: italic; font-size: var(--fs-xs);">None (pin 1-3 key files to enrich agent context)</span>
         {% endif %}
         <details class="pin-form-drawer" style="display: inline-block; margin-left: 0.25rem;">
-          <summary style="cursor: pointer; color: var(--accent); font-size: 0.75rem;">+ Pin File</summary>
+          <summary style="cursor: pointer; color: var(--accent); font-size: var(--fs-xs);">+ Pin File</summary>
           <form method="post" action="/work-items/{{ wi.id }}/pin-file" hx-post="/work-items/{{ wi.id }}/pin-file" hx-target="#work-items-panel" hx-swap="innerHTML" style="display: flex; gap: 0.3rem; margin-top: 0.25rem;">
-            <input type="text" name="file_path" placeholder="src/auth.ts" required style="font-size: 0.75rem; padding: 0.2rem 0.4rem; min-width: 140px;">
-            <button type="submit" class="btn-small btn-primary" style="padding: 0.2rem 0.4rem; font-size: 0.75rem;">Pin</button>
+            <input type="text" name="file_path" placeholder="src/auth.ts" required style="font-size: var(--fs-xs); padding: 0.2rem 0.4rem; min-width: 140px;">
+            <button type="submit" class="btn-small btn-primary" style="padding: 0.2rem 0.4rem; font-size: var(--fs-xs);">Pin</button>
           </form>
         </details>
       </div>
 
       {# Plan & Implementation Workflow Section #}
       {% set plan_info = wi_plans.get(wi.id) if wi_plans is defined else None %}
-      {% set wi_task_list = wi_tasks.get(wi.id) if wi_tasks is defined else [] %}
+      {% set wi_task_list = (wi_tasks.get(wi.id) or []) if wi_tasks is defined else [] %}
       {% set open_tasks = wi_task_list | rejectattr('status', 'equalto', 'DONE') | list %}
+      {% set has_approved_plan = (plan_info and plan_info.get('approved_plan')) or (wi_task_list | length > 0) %}
+      {% set has_pending_plan = plan_info and plan_info.get('pending_plan') %}
+      {% set all_tasks_done = (wi_task_list | length > 0) and (open_tasks | length == 0) %}
+
+      {% if wi.kind in ('feature', 'bug', 'refactor') and wi.status != 'ABANDONED' %}
+      <div class="cockpit-workflow-wrap">
+        <div class="cockpit-section-label">IMPLEMENTATION WORKFLOW</div>
+        <div class="cockpit-workflow">
+          <div class="cockpit-workflow-stage done">
+            <div class="cockpit-workflow-top">
+              <span class="cockpit-stage-node">&#10003;</span>
+              <span class="cockpit-stage-line"></span>
+            </div>
+            <span class="cockpit-stage-label">Intake</span>
+          </div>
+
+          <div class="cockpit-workflow-stage {% if has_approved_plan or has_pending_plan or wi.status in ('IN_PROGRESS', 'READY_FOR_REVIEW', 'DONE') %}done{% elif wi.status == 'PLANNING' %}active{% else %}future{% endif %}">
+            <div class="cockpit-workflow-top">
+              <span class="cockpit-stage-node">{% if has_approved_plan or has_pending_plan or wi.status in ('IN_PROGRESS', 'READY_FOR_REVIEW', 'DONE') %}&#10003;{% else %}2{% endif %}</span>
+              <span class="cockpit-stage-line"></span>
+            </div>
+            <span class="cockpit-stage-label">Plan <small class="cockpit-stage-mode">READ_ONLY</small></span>
+          </div>
+
+          <div class="cockpit-workflow-stage {% if has_approved_plan or wi.status in ('IN_PROGRESS', 'READY_FOR_REVIEW', 'DONE') %}done{% elif has_pending_plan %}active{% else %}future{% endif %}">
+            <div class="cockpit-workflow-top">
+              <span class="cockpit-stage-node">{% if has_approved_plan or wi.status in ('IN_PROGRESS', 'READY_FOR_REVIEW', 'DONE') %}&#10003;{% else %}3{% endif %}</span>
+              <span class="cockpit-stage-line"></span>
+            </div>
+            <span class="cockpit-stage-label">Human Approved</span>
+          </div>
+
+          <div class="cockpit-workflow-stage {% if wi.status in ('READY_FOR_REVIEW', 'DONE') or all_tasks_done %}done{% elif wi.status == 'IN_PROGRESS' or has_approved_plan %}active{% else %}future{% endif %}">
+            <div class="cockpit-workflow-top">
+              <span class="cockpit-stage-node">{% if wi.status in ('READY_FOR_REVIEW', 'DONE') or all_tasks_done %}&#10003;{% else %}4{% endif %}</span>
+              <span class="cockpit-stage-line"></span>
+            </div>
+            <span class="cockpit-stage-label">Controller Loop</span>
+          </div>
+
+          <div class="cockpit-workflow-stage {% if wi.status == 'DONE' %}done{% elif wi.status == 'READY_FOR_REVIEW' or all_tasks_done %}active{% else %}future{% endif %}">
+            <div class="cockpit-workflow-top">
+              <span class="cockpit-stage-node">{% if wi.status == 'DONE' %}&#10003;{% else %}5{% endif %}</span>
+            </div>
+            <span class="cockpit-stage-label">Diff Review</span>
+          </div>
+        </div>
+      </div>
+      {% endif %}
+
       {% if plan_info and plan_info.get('approved_plan') and (wi.status in ('BACKLOG', 'PLANNING', 'READY') or (wi.status == 'IN_PROGRESS' and open_tasks)) %}
-      <div class="plan-status-strip plan-strip-ready" style="display: flex; align-items: center; justify-content: space-between; background: rgba(40, 167, 69, 0.1); border: 1px solid #28a745; padding: 0.5rem 0.75rem; border-radius: 6px; margin: 0.5rem 0;">
+      <div class="plan-status-strip plan-strip-ready" style="display: flex; align-items: center; justify-content: space-between; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.4); padding: 0.5rem 0.75rem; border-radius: 6px; margin: 0.5rem 0;">
         <div>
-          <span style="color: #28a745; font-weight: 600;">&#10004; Plan Approved:</span>
+          <span style="color: #34d399; font-weight: 600;">&#10004; Step 1 Complete — Plan Approved:</span>
           <span>{{ plan_info.approved_plan.payload.title or 'Implementation Plan' }}</span>
         </div>
-        <form method="post" action="/work-items/{{ wi.id }}/implement-plan" hx-post="/work-items/{{ wi.id }}/implement-plan" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals">
-          <button type="submit" class="btn-small btn-primary" title="Create worktree, set IN_PROGRESS, and execute approved plan with coding agent">&#9889; {% if wi.status == 'IN_PROGRESS' %}Re-run 1-Click Implement Plan{% else %}1-Click Implement Plan{% endif %}</button>
+        <form method="post" action="/work-items/{{ wi.id }}/implement-plan" hx-post="/work-items/{{ wi.id }}/implement-plan" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals" style="margin: 0;">
+          <button type="submit" class="btn-small btn-primary" title="Create worktree, set IN_PROGRESS, and execute approved plan with coding agent">&#9889; {% if wi.status == 'IN_PROGRESS' %}Re-run 1-Click Implement Plan{% else %}Step 2: 1-Click Implement Plan{% endif %}</button>
         </form>
       </div>
-      {% elif plan_info and plan_info.get('pending_plan') and wi.status in ('BACKLOG', 'PLANNING') %}
-      <div class="plan-status-strip plan-strip-pending" style="display: flex; align-items: center; justify-content: space-between; background: rgba(255, 193, 7, 0.1); border: 1px solid #ffc107; padding: 0.5rem 0.75rem; border-radius: 6px; margin: 0.5rem 0;">
-        <div>
-          <span style="color: #ffc107; font-weight: 600;">&#9203; Plan Pending Review:</span>
-          <span>{{ plan_info.pending_plan.payload.title or 'Plan submitted' }}</span>
+      {% elif plan_info and plan_info.get('pending_plan') and wi.status not in ('DONE', 'ABANDONED') %}
+      <div class="plan-status-strip plan-strip-pending" style="display: flex; flex-direction: column; gap: 0.45rem; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.45); padding: 0.6rem 0.8rem; border-radius: 6px; margin: 0.5rem 0;">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem;">
+          <div>
+            <span style="color: #fbbf24; font-weight: 600;">&#9203; Plan Ready for Review:</span>
+            <strong>{{ plan_info.pending_plan.payload.title or 'Implementation Plan' }}</strong>
+            <span class="muted" style="font-size: var(--fs-xs);">({{ plan_info.pending_plan.payload.steps | length if plan_info.pending_plan.payload.steps is defined else 0 }} steps)</span>
+          </div>
+          <div style="display: flex; gap: 0.4rem; align-items: center;">
+            <form method="post" action="/approvals/{{ plan_info.pending_plan.id }}/approve" hx-post="/approvals/{{ plan_info.pending_plan.id }}/approve" hx-target="#approvals-panel" hx-swap="innerHTML" data-refresh-panels="work-items,tasks,runs" style="margin: 0;">
+              <button type="submit" class="btn-small approve" title="Approve this plan and convert steps into executable tasks">&#10003; Approve Plan Here</button>
+            </form>
+            <a href="#approval-{{ plan_info.pending_plan.id }}" class="btn-small btn-secondary" style="text-decoration: none;">Inspect Queue &rarr;</a>
+          </div>
         </div>
-        <a href="#approval-{{ plan_info.pending_plan.id }}" class="btn-small btn-secondary">Review in Approval Queue &rarr;</a>
+        {% if plan_info.pending_plan.payload.steps %}
+        <ol style="margin: 0.15rem 0 0 1.25rem; padding: 0; font-size: var(--fs-sm); color: var(--text-secondary);">
+          {% for st in plan_info.pending_plan.payload.steps %}
+          <li style="margin-bottom: 0.15rem;">
+            {% if st is string %}{{ st }}{% else %}<strong>{{ st.title }}</strong>{% if st.description %} <span class="muted">— {{ st.description }}</span>{% endif %}{% endif %}
+          </li>
+          {% endfor %}
+        </ol>
+        {% endif %}
       </div>
-      {% elif wi.status in ('BACKLOG', 'PLANNING') and wi.kind in ('feature', 'bug', 'refactor') %}
-      <div class="plan-propose-strip" style="display: flex; align-items: center; gap: 0.5rem; margin: 0.5rem 0;">
-        <form method="post" action="/work-items/{{ wi.id }}/propose-plan" hx-post="/work-items/{{ wi.id }}/propose-plan" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals">
-          <button type="submit" class="btn-small btn-secondary" title="Let agent analyze codebase read-only and propose structured step-by-step plan">&#128203; Propose Plan (Read-Only)</button>
+      {% elif wi.status not in ('DONE', 'ABANDONED') and wi.kind in ('feature', 'bug', 'refactor') %}
+      <div class="plan-propose-strip" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0; padding: 0.4rem 0.65rem; background: rgba(56, 189, 248, 0.05); border: 1px dashed rgba(56, 189, 248, 0.25); border-radius: 6px;">
+        <div style="display: flex; align-items: center; gap: 0.5rem;">
+          <span style="font-size: var(--fs-xs); font-weight: 600; color: var(--accent);">Workflow:</span>
+          <span class="muted" style="font-size: var(--fs-xs);">1. Plan (Read-Only) &rarr; 2. Code in Worktree &rarr; 3. Review &amp; Merge</span>
+        </div>
+        <form method="post" action="/work-items/{{ wi.id }}/propose-plan" hx-post="/work-items/{{ wi.id }}/propose-plan" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals" style="margin: 0;">
+          <button type="submit" class="btn-small btn-secondary" title="Let agent analyze codebase read-only and propose structured step-by-step plan">&#128203; 1. Propose Plan (Read-Only)</button>
         </form>
-        <span class="muted" style="font-size: 0.8rem;">Agent analyzes repository read-only and posts plan to Approval Queue for human review.</span>
       </div>
       {% endif %}
 
@@ -186,14 +257,14 @@
       {% if wi_task_list %}
       {% set done_tasks = wi_task_list | selectattr('status', 'equalto', 'DONE') | list %}
       <details class="plan-checklist-details" {% if wi.status != 'DONE' %}open{% endif %} style="margin: 0.5rem 0; background: rgba(14, 18, 27, 0.7); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0.4rem 0.65rem;">
-        <summary style="cursor: pointer; font-size: 0.78rem; font-weight: 600; color: var(--accent); display: flex; align-items: center; justify-content: space-between; user-select: none;">
+        <summary style="cursor: pointer; font-size: var(--fs-sm); font-weight: 600; color: var(--accent); display: flex; align-items: center; justify-content: space-between; user-select: none;">
           <span>&#128203; Step-by-Step Implementation Tasks</span>
-          <span class="muted" style="font-size: 0.72rem; font-weight: normal;">{{ done_tasks | length }} / {{ wi_task_list | length }} done</span>
+          <span class="muted" style="font-size: var(--fs-xs); font-weight: normal;">{{ done_tasks | length }} / {{ wi_task_list | length }} done</span>
         </summary>
         <div style="margin-top: 0.45rem; display: flex; flex-direction: column; gap: 0.35rem;">
           {% for t in wi_task_list %}
           {% set task_run = task_runs.get(t.id) if task_runs is defined else None %}
-          <div class="task-step-card" style="display: flex; flex-direction: column; gap: 0.25rem; padding: 0.35rem 0.5rem; background: rgba(0,0,0,0.25); border: 1px solid {% if t.status == 'DONE' %}rgba(40, 167, 69, 0.2){% elif t.status == 'IN_PROGRESS' %}rgba(56, 189, 248, 0.3){% else %}rgba(255,255,255,0.05){% endif %}; border-radius: 4px; font-size: 0.8rem;">
+          <div class="task-step-card" style="display: flex; flex-direction: column; gap: 0.25rem; padding: 0.35rem 0.5rem; background: var(--hover); border: 1px solid {% if t.status == 'DONE' %}rgba(40, 167, 69, 0.2){% elif t.status == 'IN_PROGRESS' %}rgba(56, 189, 248, 0.3){% else %}var(--border){% endif %}; border-radius: 4px; font-size: var(--fs-sm);">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;">
               <div style="display: flex; align-items: center; gap: 0.45rem; flex: 1;">
                 <form method="post" action="/tasks/{{ t.id }}/toggle?source=work-items" hx-post="/tasks/{{ t.id }}/toggle?source=work-items" hx-target="#work-items-panel" hx-swap="innerHTML" style="margin: 0;">
@@ -204,26 +275,39 @@
                   {{ t.title }}
                 </span>
                 {% if t.status == 'IN_PROGRESS' %}
-                <span class="tag tag-commits" style="font-size: 0.7rem;">&#9889; Running</span>
+                <span class="tag tag-commits" style="font-size: var(--fs-xs);">&#9889; Running</span>
                 {% endif %}
               </div>
               <div style="display: flex; align-items: center; gap: 0.35rem;">
                 {% if task_run %}
-                <button type="button" class="btn-small btn-secondary" style="font-size: 0.7rem; padding: 0.15rem 0.4rem; color: #38bdf8; border-color: rgba(56, 189, 248, 0.4);" hx-get="/runs/{{ task_run.id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML" onclick="document.getElementById('runs-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })" title="Inspect full agent traces and file edits for this task in Run #{{ task_run.id }}">&#128065; Inspect Run #{{ task_run.id }}</button>
+                <button type="button" class="btn-small btn-secondary" style="font-size: var(--fs-xs); padding: 0.15rem 0.4rem; color: #38bdf8; border-color: rgba(56, 189, 248, 0.4);" hx-get="/runs/{{ task_run.id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML" onclick="window.openRunInspectorModal()" title="Inspect full agent traces and file edits for this task in Run #{{ task_run.id }}">&#128065; Inspect Run #{{ task_run.id }}</button>
                 {% endif %}
                 {% if t.status != 'DONE' and wi.kind in ('feature', 'bug', 'refactor') %}
                 <form method="post" action="/work-items/{{ wi.id }}/tasks/{{ t.id }}/run" hx-post="/work-items/{{ wi.id }}/tasks/{{ t.id }}/run" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals,tasks" style="margin: 0;">
-                  <button type="submit" class="btn-small btn-secondary" style="font-size: 0.72rem; padding: 0.15rem 0.45rem;" title="Run only this step with the agent">&#9889; Run Step</button>
+                  <button type="submit" class="btn-small btn-secondary" style="font-size: var(--fs-xs); padding: 0.15rem 0.45rem;" title="Run only this step with the agent">&#9889; Run Step</button>
                 </form>
                 {% endif %}
               </div>
             </div>
+            {% if (t.files_hint is defined and t.files_hint) or (t.depends_on is defined and t.depends_on) or (t.acceptance_criteria is defined and t.acceptance_criteria) %}
+            <div class="cockpit-step-meta">
+              {% if t.files_hint %}
+              <span>&#128196; files_hint: <code>{{ t.files_hint | join(', ') }}</code></span>
+              {% endif %}
+              {% if t.depends_on %}
+              <span>&#9095; depends_on: <code>#{{ t.depends_on | join(', #') }}</code></span>
+              {% endif %}
+              {% if t.acceptance_criteria %}
+              <span>&#129514; acceptance: <code>{{ t.acceptance_criteria }}</code></span>
+              {% endif %}
+            </div>
+            {% endif %}
             {% if task_run and task_run.summary_text %}
-            <details style="padding-left: 1.6rem; font-size: 0.74rem;">
+            <details style="padding-left: 1.6rem; font-size: var(--fs-xs);">
               <summary style="cursor: pointer; color: var(--accent); user-select: none;">
                 &#128221; View Task Summary &amp; Output &darr;
               </summary>
-              <div style="margin-top: 0.3rem; padding: 0.45rem 0.6rem; background: rgba(0,0,0,0.4); border-radius: 4px; font-size: 0.74rem; white-space: pre-wrap; font-family: monospace; line-height: 1.4; color: #e2e8f0; max-height: 200px; overflow-y: auto;">{{ task_run.summary_text }}</div>
+              <div style="margin-top: 0.3rem; padding: 0.45rem 0.6rem; background: var(--hover); border-radius: 4px; font-size: var(--fs-xs); white-space: pre-wrap; font-family: monospace; line-height: 1.4; color: var(--text); max-height: 200px; overflow-y: auto;">{{ task_run.summary_text }}</div>
             </details>
             {% endif %}
           </div>
@@ -235,30 +319,28 @@
       {# Latest Agent Thoughts Drawer #}
       {% set latest_run = wi_runs.get(wi.id) if wi_runs is defined else None %}
       {% if latest_run %}
-      <details class="thoughts-drawer" {% if latest_run.status == 'RUNNING' %}open{% endif %} style="margin: 0.5rem 0; border: 1px solid var(--border-color, #333); border-radius: 6px; padding: 0.35rem 0.5rem; background: var(--card-subtle, #1a1a1a);" {% if latest_run.status == 'RUNNING' %}data-stream-run-id="{{ latest_run.id }}"{% endif %}>
-        <summary style="cursor: pointer; font-size: 0.85rem; display: flex; align-items: center; gap: 0.5rem; user-select: none;">
+      <details class="thoughts-drawer" {% if latest_run.status == 'RUNNING' %}open{% endif %} style="margin: 0.5rem 0; border: 1px solid var(--border); border-radius: 6px; padding: 0.35rem 0.5rem; background: var(--card);" {% if latest_run.status == 'RUNNING' %}data-stream-run-id="{{ latest_run.id }}"{% endif %}>
+        <summary style="cursor: pointer; font-size: var(--fs-sm); display: flex; align-items: center; gap: 0.5rem; user-select: none;">
           <span>&#129504; Latest Agent Output (Run #{{ latest_run.id }})</span>
           <span class="tag status-{{ latest_run.status | lower }}">{{ latest_run.status }}</span>
           {% if latest_run.status == 'RUNNING' %}
-          <span class="tag status-running" style="font-size: 0.72rem;">&#9889; Live Stream</span>
+          <span class="tag status-running" style="font-size: var(--fs-xs);">&#9889; Live Stream</span>
           {% endif %}
           {% if latest_run.duration_ms %}
-          <span class="muted" style="font-size: 0.75rem;">{{ latest_run.duration_ms }}ms</span>
+          <span class="muted" style="font-size: var(--fs-xs);">{{ latest_run.duration_ms }}ms</span>
           {% endif %}
         </summary>
-        <div style="margin-top: 0.5rem; font-size: 0.85rem;">
+        <div style="margin-top: 0.5rem; font-size: var(--fs-sm);">
           {% if latest_run.status == 'RUNNING' %}
-          <div id="live-stream-{{ latest_run.id }}" class="live-stream-box" data-run-id="{{ latest_run.id }}">
-            <span class="stream-text">{{ latest_run.summary_text or latest_run.prompt_text }}</span><span class="stream-cursor"></span>
-          </div>
+          <div id="live-stream-{{ latest_run.id }}" class="live-stream-box" data-run-id="{{ latest_run.id }}"><span class="stream-text">{{ latest_run.summary_text or latest_run.prompt_text }}</span><span class="stream-cursor"></span></div>
           {% else %}
-          <div style="background: rgba(0,0,0,0.3); padding: 0.5rem; border-radius: 4px; white-space: pre-wrap; font-family: monospace;">{{ latest_run.summary_text or latest_run.prompt_text }}</div>
+          <div style="background: var(--hover); padding: 0.5rem; border-radius: 4px; white-space: pre-wrap; font-family: monospace;">{{ latest_run.summary_text or latest_run.prompt_text }}</div>
           {% endif %}
           {% if latest_run.error_message %}
           <div class="run-error-inline" style="margin-top: 0.25rem;">{{ latest_run.error_message }}</div>
           {% endif %}
           <div style="margin-top: 0.5rem; display: flex; gap: 0.5rem;">
-            <button type="button" class="btn-small btn-secondary" hx-get="/runs/{{ latest_run.id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML" onclick="document.getElementById('runs-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })">Inspect Full Agent Traces &rarr;</button>
+            <button type="button" class="btn-small btn-secondary" hx-get="/runs/{{ latest_run.id }}/inspect" hx-target="#runs-panel" hx-swap="innerHTML" onclick="window.openRunInspectorModal()">Inspect Full Agent Traces &rarr;</button>
           </div>
         </div>
       </details>
@@ -327,9 +409,15 @@
       </form>
       {% endif %}
 
+      {% if wi.kind in ('feature', 'bug', 'refactor') and wi.status not in ('DONE', 'ABANDONED') %}
+      <form method="post" action="/work-items/{{ wi.id }}/reset-session" hx-post="/work-items/{{ wi.id }}/reset-session" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs,approvals,tasks" onsubmit="return confirm('Reset agent session and tasks for #{{ wi.id }}? This ends the active agent session, reopens tasks, and cleans uncommitted edits to start fresh.');" style="margin: 0;">
+        <button type="submit" class="btn-small btn-secondary" style="border-color: rgba(239, 68, 68, 0.35); color: #f87171;" title="End active coding session, reopen all tasks, and discard uncommitted worktree changes">&#8634; Reset Session</button>
+      </form>
+      {% endif %}
+
       {% if wi.worktree_path and wi.status in ('DONE', 'ABANDONED') %}
       <form method="post" action="/work-items/{{ wi.id }}/archive-worktree" hx-post="/work-items/{{ wi.id }}/archive-worktree" hx-target="#work-items-panel" hx-swap="innerHTML" data-refresh-panels="runs" style="margin: 0;">
-        <button type="submit" class="btn-small btn-secondary" style="border-color: #64748b; color: #94a3b8;" title="Safely remove worktree from disk and archive branch tag">&#129529; Clean Up Worktree</button>
+        <button type="submit" class="btn-small btn-secondary" style="border-color: var(--border); color: var(--muted);" title="Safely remove worktree from disk and archive branch tag">&#129529; Clean Up Worktree</button>
       </form>
       {% endif %}
 

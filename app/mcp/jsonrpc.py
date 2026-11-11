@@ -25,6 +25,33 @@ class MCPToolDefinition:
     handler: Callable[[dict[str, Any]], Any]
 
 
+@dataclass(frozen=True, slots=True)
+class MCPResourceDefinition:
+    uri: str
+    name: str
+    description: str
+    mime_type: str
+    handler: Callable[[str], Any]
+
+
+@dataclass(frozen=True, slots=True)
+class MCPResourceTemplateDefinition:
+    uri_template: str
+    prefix: str
+    name: str
+    description: str
+    mime_type: str
+    handler: Callable[[str, str], Any]
+
+
+@dataclass(frozen=True, slots=True)
+class MCPPromptDefinition:
+    name: str
+    description: str
+    arguments: list[dict[str, Any]]
+    handler: Callable[[dict[str, Any]], str | list[dict[str, Any]]]
+
+
 class JSONRPCServer:
     """Lightweight stdio JSON-RPC 2.0 MCP server runner."""
 
@@ -38,6 +65,9 @@ class JSONRPCServer:
         self.server_version = server_version
         self.protocol_version = protocol_version
         self._tools: dict[str, MCPToolDefinition] = {}
+        self._resources: dict[str, MCPResourceDefinition] = {}
+        self._resource_templates: list[MCPResourceTemplateDefinition] = []
+        self._prompts: dict[str, MCPPromptDefinition] = {}
 
     def register_tool(
         self,
@@ -50,6 +80,56 @@ class JSONRPCServer:
             name=name,
             description=description,
             input_schema=input_schema,
+            handler=handler,
+        )
+
+    def register_resource(
+        self,
+        uri: str,
+        name: str,
+        description: str,
+        handler: Callable[[str], Any],
+        mime_type: str = "text/markdown",
+    ) -> None:
+        self._resources[uri] = MCPResourceDefinition(
+            uri=uri,
+            name=name,
+            description=description,
+            mime_type=mime_type,
+            handler=handler,
+        )
+
+    def register_resource_template(
+        self,
+        uri_template: str,
+        prefix: str,
+        name: str,
+        description: str,
+        handler: Callable[[str, str], Any],
+        mime_type: str = "text/markdown",
+    ) -> None:
+        self._resource_templates.append(
+            MCPResourceTemplateDefinition(
+                uri_template=uri_template,
+                prefix=prefix,
+                name=name,
+                description=description,
+                mime_type=mime_type,
+                handler=handler,
+            )
+        )
+
+    def register_prompt(
+        self,
+        name: str,
+        description: str,
+        arguments: list[dict[str, Any]],
+        handler: Callable[[dict[str, Any]], str | list[dict[str, Any]]],
+    ) -> None:
+        self._prompts[name] = MCPPromptDefinition(
+            name=name,
+            description=description,
+            arguments=arguments,
             handler=handler,
         )
 
@@ -72,7 +152,11 @@ class JSONRPCServer:
                 msg_id,
                 {
                     "protocolVersion": self.protocol_version,
-                    "capabilities": {"tools": {}},
+                    "capabilities": {
+                        "tools": {},
+                        "resources": {},
+                        "prompts": {},
+                    },
                     "serverInfo": {
                         "name": self.server_name,
                         "version": self.server_version,
@@ -82,6 +166,120 @@ class JSONRPCServer:
 
         if method == "ping":
             return self._make_result(msg_id, {})
+
+        if method == "resources/list":
+            resources_list = [
+                {
+                    "uri": r.uri,
+                    "name": r.name,
+                    "description": r.description,
+                    "mimeType": r.mime_type,
+                }
+                for r in self._resources.values()
+            ]
+            templates_list = [
+                {
+                    "uriTemplate": rt.uri_template,
+                    "name": rt.name,
+                    "description": rt.description,
+                    "mimeType": rt.mime_type,
+                }
+                for rt in self._resource_templates
+            ]
+            return self._make_result(
+                msg_id,
+                {"resources": resources_list, "resourceTemplates": templates_list},
+            )
+
+        if method == "resources/read":
+            uri = str(params.get("uri") or "").strip()
+            if not uri:
+                return self._make_error(msg_id, INVALID_PARAMS, "Missing 'uri' parameter.")
+            if uri in self._resources:
+                res_def = self._resources[uri]
+                try:
+                    raw_val = res_def.handler(uri)
+                    text_val = (
+                        json.dumps(raw_val, ensure_ascii=False, indent=2, default=str)
+                        if isinstance(raw_val, (dict, list))
+                        else str(raw_val)
+                    )
+                    return self._make_result(
+                        msg_id,
+                        {
+                            "contents": [
+                                {
+                                    "uri": uri,
+                                    "mimeType": res_def.mime_type,
+                                    "text": text_val,
+                                }
+                            ]
+                        },
+                    )
+                except Exception as exc:
+                    return self._make_error(msg_id, INTERNAL_ERROR, f"Resource read failed: {exc}")
+
+            for tmpl in self._resource_templates:
+                if uri.startswith(tmpl.prefix):
+                    param_val = uri[len(tmpl.prefix) :]
+                    try:
+                        raw_val = tmpl.handler(uri, param_val)
+                        text_val = (
+                            json.dumps(raw_val, ensure_ascii=False, indent=2, default=str)
+                            if isinstance(raw_val, (dict, list))
+                            else str(raw_val)
+                        )
+                        return self._make_result(
+                            msg_id,
+                            {
+                                "contents": [
+                                    {
+                                        "uri": uri,
+                                        "mimeType": tmpl.mime_type,
+                                        "text": text_val,
+                                    }
+                                ]
+                            },
+                        )
+                    except Exception as exc:
+                        return self._make_error(msg_id, INTERNAL_ERROR, f"Resource read failed: {exc}")
+
+            return self._make_error(msg_id, INVALID_PARAMS, f"Resource {uri!r} not found.")
+
+        if method == "prompts/list":
+            prompts_list = [
+                {
+                    "name": p.name,
+                    "description": p.description,
+                    "arguments": p.arguments,
+                }
+                for p in self._prompts.values()
+            ]
+            return self._make_result(msg_id, {"prompts": prompts_list})
+
+        if method == "prompts/get":
+            prompt_name = str(params.get("name") or "").strip()
+            prompt_args = params.get("arguments") or {}
+            if prompt_name not in self._prompts:
+                return self._make_error(msg_id, INVALID_PARAMS, f"Prompt {prompt_name!r} not found.")
+            p_def = self._prompts[prompt_name]
+            try:
+                rendered = p_def.handler(prompt_args)
+                if isinstance(rendered, list):
+                    messages = rendered
+                else:
+                    messages = [
+                        {
+                            "role": "user",
+                            "content": {"type": "text", "text": str(rendered)},
+                        }
+                    ]
+                return self._make_result(
+                    msg_id,
+                    {"description": p_def.description, "messages": messages},
+                )
+            except Exception as exc:
+                return self._make_error(msg_id, INTERNAL_ERROR, f"Prompt render failed: {exc}")
 
         if method == "tools/list":
             tools_list = [

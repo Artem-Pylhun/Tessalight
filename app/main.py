@@ -8,10 +8,12 @@ from pathlib import Path
 import sqlite3
 
 from fastapi import Depends, FastAPI, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import (
+    routes_a2a,
+    routes_agentic,
     routes_approvals,
     routes_handoffs,
     routes_projects,
@@ -52,6 +54,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = False) 
     try:
         from app.services.runs import RunService
         RunService(conn, settings=resolved_settings).recover_stale_runs()
+        RunService(conn, settings=resolved_settings).close_answered_paused_runs()
     finally:
         conn.close()
 
@@ -104,6 +107,29 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = False) 
 
             cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
             if not verify_session_token(cookie_val, expected_token):
+                # A browser page opened before a server restart holds a stale cookie.
+                # Origin is already verified as local, so for plain form posts send the
+                # user back to the dashboard with a fresh cookie instead of a raw 403.
+                accept = request.headers.get("accept", "")
+                is_form_nav = (
+                    "text/html" in accept
+                    and not request.headers.get("hx-request")
+                    and "application/json" not in request.headers.get("content-type", "")
+                )
+                if is_form_nav:
+                    redirect = RedirectResponse(
+                        url="/?tk=error&toast=Session+refreshed+after+a+server+restart+%E2%80%94+please+retry+that+action.",
+                        status_code=303,
+                    )
+                    redirect.set_cookie(
+                        key=SESSION_COOKIE_NAME,
+                        value=expected_token,
+                        httponly=True,
+                        samesite="strict",
+                        secure=False,
+                        path="/",
+                    )
+                    return redirect
                 return JSONResponse(
                     {"detail": "Forbidden: missing or invalid local session cookie."},
                     status_code=403,
@@ -191,5 +217,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = False) 
     app.include_router(routes_approvals.router)
     app.include_router(routes_handoffs.router)
     app.include_router(routes_tasks.router)
+    app.include_router(routes_a2a.router)
+    app.include_router(routes_agentic.router)
 
     return app

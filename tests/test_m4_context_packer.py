@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 
 from app.config import Settings
 from app.models import TaskStatus, WorkItemKind
@@ -155,3 +156,124 @@ def test_context_pack_size_capping_and_deterministic_truncation(
 
     encoded_bytes = len(json.dumps(pack, ensure_ascii=False).encode("utf-8"))
     assert encoded_bytes <= tight_cap
+
+
+# --- worktree-aware git_status, file snapshots, note and summary dedupe ---------------------------------
+
+
+def _wt_work_item(db_conn, settings, title="Fix add in src.py", description=""):
+    proj = ProjectService(db_conn, settings).register_project(
+        name="Packer Snap",
+        repo_path="$CODE_ROOT/alpha-app",
+        obsidian_path="Projects/Alpha",
+        default_branch="main",
+    )
+    wi = WorkItemService(db_conn).create_work_item(
+        project_id=proj.id, title=title, description=description, kind=WorkItemKind.FEATURE
+    )
+    wi = WorktreeService(db_conn, settings).ensure_worktree(wi.id)
+    return proj, wi
+
+
+def test_git_status_reports_the_worktree_and_labels_primary(
+    db_conn: sqlite3.Connection, settings: Settings, temp_git_repo: Path
+) -> None:
+    proj, wi = _wt_work_item(db_conn, settings)
+    pack = ContextPacker(db_conn, settings).build_context_pack(proj.id, work_item_id=wi.id)
+    gs = pack["git_status"]
+    assert gs["is_worktree"] is True
+    assert gs["branch"] == wi.branch_name != "main"
+    assert Path(gs["repo_path"]).resolve() == Path(wi.worktree_path).resolve()
+    assert pack["primary_checkout"]["branch"] == "main"
+    assert "NOT your working directory" in pack["primary_checkout"]["note"]
+
+
+def test_git_status_without_worktree_is_primary(
+    db_conn: sqlite3.Connection, settings: Settings, temp_git_repo: Path
+) -> None:
+    proj = ProjectService(db_conn, settings).register_project(
+        name="NoWt", repo_path="$CODE_ROOT/alpha-app"
+    )
+    pack = ContextPacker(db_conn, settings).build_context_pack(proj.id)
+    assert pack["git_status"]["branch"] == "main"
+    assert pack["primary_checkout"] is None
+    assert pack["untrusted_file_snapshots"] == []
+
+
+def test_snapshots_include_named_file_contents_redacted_and_jailed(
+    db_conn: sqlite3.Connection, settings: Settings, temp_git_repo: Path
+) -> None:
+    proj, wi = _wt_work_item(db_conn, settings, title="Fix add in src.py", description="see ../outside.py")
+    wt = Path(wi.worktree_path)
+    (wt / "src.py").write_text(
+        "def add(a, b):\n    return a + b\nKEY = 'sk-live-abcdef1234567890abcdef'\n", encoding="utf-8"
+    )
+    (temp_git_repo.parent / "outside.py").write_text("SECRET_OUTSIDE = 1\n", encoding="utf-8")
+    pack = ContextPacker(db_conn, settings).build_context_pack(proj.id, work_item_id=wi.id)
+    snaps = {s["path"]: s for s in pack["untrusted_file_snapshots"]}
+    assert "def add(a, b):" in snaps["src.py"]["content"]
+    assert "sk-live-abcdef1234567890abcdef" not in snaps["src.py"]["content"]
+    assert snaps["src.py"]["truncated"] is False
+    assert not any("outside" in p for p in snaps)
+
+
+def test_snapshots_truncate_and_skip_binary_and_big_files(
+    db_conn: sqlite3.Connection, settings: Settings, temp_git_repo: Path
+) -> None:
+    from app.services.context_packer import SNAPSHOT_MAX_FILE_BYTES, SNAPSHOT_PER_FILE_BYTES
+
+    proj, wi = _wt_work_item(db_conn, settings, title="Touch medium.py, blob.bin and huge.py")
+    wt = Path(wi.worktree_path)
+    (wt / "medium.py").write_text("x = 1\n" * 2000, encoding="utf-8")
+    (wt / "blob.bin").write_bytes(b"\x00\x01\x02" * 100)
+    (wt / "huge.py").write_text("y = 2\n" * (SNAPSHOT_MAX_FILE_BYTES // 4), encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=wt, check=True, capture_output=True)
+    pack = ContextPacker(db_conn, settings).build_context_pack(proj.id, work_item_id=wi.id)
+    snaps = {s["path"]: s for s in pack["untrusted_file_snapshots"]}
+    assert snaps["medium.py"]["truncated"] is True
+    assert len(snaps["medium.py"]["content"]) <= SNAPSHOT_PER_FILE_BYTES
+    assert "blob.bin" not in snaps
+    assert "huge.py" not in snaps
+
+
+def test_snapshots_fall_back_to_changed_then_top_level_files(
+    db_conn: sqlite3.Connection, settings: Settings, temp_git_repo: Path
+) -> None:
+    proj, wi = _wt_work_item(db_conn, settings, title="Do something vague")
+    pack = ContextPacker(db_conn, settings).build_context_pack(proj.id, work_item_id=wi.id)
+    assert {s["path"] for s in pack["untrusted_file_snapshots"]} >= {"src.py", "README.md"}
+
+    wt = Path(wi.worktree_path)
+    (wt / "src.py").write_text("def add(a, b):\n    return a * b\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-am", "change"], cwd=wt, check=True, capture_output=True)
+    pack = ContextPacker(db_conn, settings).build_context_pack(proj.id, work_item_id=wi.id)
+    assert [s["path"] for s in pack["untrusted_file_snapshots"]] == ["src.py"]
+    assert "a * b" in pack["untrusted_file_snapshots"][0]["content"]
+
+
+def test_note_sections_do_not_duplicate_and_summary_lines_are_deduped(
+    db_conn: sqlite3.Connection, settings: Settings, temp_git_repo: Path, temp_obsidian_vault: Path
+) -> None:
+    from app.services.context_packer import dedupe_summary_lines
+    from app.services.tasks import NoteService
+
+    proj, wi = _wt_work_item(db_conn, settings, title="Alpha Overview work")
+    packer = ContextPacker(db_conn, settings)
+    first = packer.build_context_pack(proj.id, work_item_id=wi.id)
+    overview = next(n for n in first["untrusted_obsidian_notes"] if n["title"] == "Alpha Overview")
+    NoteService(db_conn).create_note(
+        project_id=proj.id,
+        title="Alpha Overview",
+        content="Alpha Overview Local companion test project.",
+        obsidian_rel_path=overview["rel_path"],
+    )
+    pack = packer.build_context_pack(proj.id, work_item_id=wi.id)
+    assert all(h["obsidian_rel_path"] != overview["rel_path"] for h in pack["retrieved_notes"])
+    rels = [n["rel_path"] for n in pack["untrusted_obsidian_notes"]]
+    assert len(rels) == len(set(rels))
+
+    summary = "[Run #1 CONTINUE] garbage\n[Run #2 CONTINUE] garbage\n[Run #3 CONTINUE] other\n[Run #4 CONTINUE] garbage"
+    assert dedupe_summary_lines(summary).splitlines() == [
+        "[Run #3 CONTINUE] other",
+        "[Run #4 CONTINUE] garbage",
+    ]

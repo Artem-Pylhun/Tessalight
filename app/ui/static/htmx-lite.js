@@ -9,6 +9,34 @@ const PANEL_ROUTES = {
   projects: { url: "/projects", selector: "#projects-panel" },
 };
 
+// --- User-interaction guard -------------------------------------------------------------------
+// While a pointer button is held (e.g. dragging a scrollbar of the live output box) no background
+// poll may swap panels and no stream chunk may rebuild the output: that is what made the drag break
+// every ~1s. Native scrollbars do not reliably deliver pointerup, so mouseup / buttons===0 also clear it.
+let _pointerHeld = false;
+let _pointerHeldTimer = null;
+function _endPointerHold() {
+  if (!_pointerHeld) return;
+  _pointerHeld = false;
+  clearTimeout(_pointerHeldTimer);
+  document.dispatchEvent(new CustomEvent("tessella:interaction-end"));
+}
+document.addEventListener("pointerdown", () => {
+  _pointerHeld = true;
+  clearTimeout(_pointerHeldTimer);
+  _pointerHeldTimer = setTimeout(_endPointerHold, 20000); // safety net if the release is never delivered
+}, true);
+document.addEventListener("mousedown", () => {
+  _pointerHeld = true;
+}, true);
+["pointerup", "pointercancel", "mouseup", "dragend", "blur"].forEach((t) => {
+  (t === "blur" ? window : document).addEventListener(t, _endPointerHold, true);
+});
+document.addEventListener("mousemove", (e) => {
+  if (_pointerHeld && e.buttons === 0) _endPointerHold();
+}, true);
+window.tessellaUserInteracting = () => _pointerHeld;
+
 function showToast(message, kind = "info") {
   const stack = document.querySelector("#toast-stack");
   if (!stack) return;
@@ -55,6 +83,9 @@ function safeSwap(targetEl, newHtml, isUserAction = false) {
       return; // Protect active inspector view from being kicked out
     }
   }
+
+  // Never swap a panel out from under a held pointer (scrollbar drag / text selection) - the poller retries later.
+  if (!isUserAction && _pointerHeld) return;
 
   // 1. Save window scroll
   const winX = window.scrollX !== undefined ? window.scrollX : (window.pageXOffset || 0);
@@ -381,6 +412,39 @@ document.addEventListener("click", async (event) => {
   }
 });
 
+// Live input triggers: hx-get on <input> with hx-trigger="keyup changed delay:250ms" sends the value as `q`.
+const _inputDebounce = new WeakMap();
+const _inputLast = new WeakMap();
+document.addEventListener("keyup", (event) => {
+  const el = event.target;
+  if (!(el instanceof HTMLInputElement)) return;
+  const hxGet = el.getAttribute("hx-get");
+  const hxTarget = el.getAttribute("hx-trigger") ? el.getAttribute("hx-target") : null;
+  const trigger = el.getAttribute("hx-trigger") || "";
+  if (!hxGet || !hxTarget || !trigger.startsWith("keyup")) return;
+  if (trigger.includes("changed") && _inputLast.get(el) === el.value) return;
+  const dm = trigger.match(/delay:(\d+)(ms|s)?/);
+  const delay = dm ? (dm[2] === "s" ? parseInt(dm[1], 10) * 1000 : parseInt(dm[1], 10)) : 0;
+  clearTimeout(_inputDebounce.get(el));
+  _inputDebounce.set(el, setTimeout(async () => {
+    _inputLast.set(el, el.value);
+    const targetEl = document.querySelector(hxTarget);
+    if (!targetEl) return;
+    const sep = hxGet.includes("?") ? "&" : "?";
+    const url = hxGet + sep + encodeURIComponent(el.name || "q") + "=" + encodeURIComponent(el.value);
+    try {
+      const response = await fetch(url, {
+        method: "GET",
+        credentials: "same-origin",
+        headers: { "HX-Request": "true", "HX-Target": hxTarget },
+      });
+      if (response.ok) safeSwap(targetEl, await response.text(), true);
+    } catch (_err) {
+      /* Ignore transient search failures */
+    }
+  }, delay));
+});
+
 window.browseDirectory = function (targetInputId, title) {
   const url = '/api/browse-folder' + (title ? '?title=' + encodeURIComponent(title) : '');
   fetch(url, {
@@ -436,6 +500,7 @@ setInterval(async () => {
 
     const lastPoll = parseInt(el.dataset.lastPoll || "0", 10);
     if (now - lastPoll < intervalMs) continue;
+    if (_pointerHeld) continue; // user is dragging / selecting: retry on the next tick
 
     const hxGet = el.getAttribute("hx-get");
     const hxTarget = el.getAttribute("hx-target");

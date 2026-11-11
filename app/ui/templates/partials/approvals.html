@@ -110,8 +110,8 @@
 
 {% set decided_count = (approvals | length) - pending_approvals_count %}
 {% if decided_count > 0 %}
-<details class="approval-history-drawer" style="margin-top: 1rem; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.5rem 0.75rem; background: rgba(15, 23, 42, 0.35);">
-  <summary style="cursor: pointer; font-size: 0.8rem; font-weight: 500; color: var(--muted); user-select: none;">
+<details class="approval-history-drawer" style="margin-top: 1rem; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.5rem 0.75rem; background: var(--card);">
+  <summary style="cursor: pointer; font-size: var(--fs-sm); font-weight: 500; color: var(--muted); user-select: none;">
     &#128220; Decided History ({{ decided_count }} resolved decisions)
   </summary>
   <ul class="item-list" style="margin-top: 0.55rem;">
@@ -124,7 +124,7 @@
           <span class="tag tag-{{ ap.status|lower }}">{{ ap.status }}</span>
         </div>
         {% if ap.reviewer_note %}
-        <span class="muted" style="font-size: 0.78rem;">Reviewer: {{ ap.reviewer_note }}</span>
+        <span class="muted" style="font-size: var(--fs-sm);">Reviewer: {{ ap.reviewer_note }}</span>
         {% endif %}
       </div>
       {% if ap.payload.title is defined %}

@@ -171,6 +171,7 @@ All settings can be configured via environment variables or `.env`:
 | `TESSELLA_LLM_MODEL` | `default` | Model identifier tag for local LLM (e.g. `qwen2.5-coder:14b`). |
 | `TESSELLA_MAX_CONCURRENT_RUNS` | `2` | Maximum concurrent background agent executions. |
 | `TESSELLA_RUN_TIMEOUT_SECONDS` | `600` | Safety timeout before aborting a stalled agent subprocess. |
+| `TESSELLA_APPLY_TEXT_TOOL_CALLS` | `1` | Apply write/edit tool calls that local (Hermes) models print as text inside the worktree; `0` disables. |
 
 ---
 

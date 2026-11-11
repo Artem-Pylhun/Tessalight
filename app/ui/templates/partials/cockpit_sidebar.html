@@ -1,0 +1,193 @@
+<!-- Tessella Left Rail Sidebar (Faithful Port of React Cockpit Prototype) -->
+<aside class="left-rail cockpit-left-rail">
+  <!-- Brand Header -->
+  <header class="brand-header">
+    <div class="brand-row">
+      <img class="brand-mark" src="/static/tessella-logo.svg" alt="Tessella Logo" />
+      <span class="brand-name">Tessella</span>
+      <span class="local-badge">
+        <span class="status-dot"></span>
+        LOCAL
+      </span>
+    </div>
+    <div class="host-label">127.0.0.1 &middot; PRIVATE RUNTIME</div>
+  </header>
+
+  <!-- Project Selector with Interactive Switcher Dropdown -->
+  <div class="project-selector-wrapper" style="position: relative;">
+    <button type="button" class="project-select" id="project-select-btn" onclick="window.toggleProjectSwitcher(event)" aria-expanded="false" title="Click to switch workspace project">
+      <div class="project-icon">
+        <span class="project-glyph">
+          <i></i><i></i><i></i>
+        </span>
+      </div>
+      <div class="project-copy">
+        <strong>{% if focused_project %}{{ focused_project.name }}{% else %}No project{% endif %}</strong>
+        <span>
+          <svg aria-hidden="true" class="icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
+          {% if focused_project %}{{ focused_project.default_branch }}{% else %}register a repo{% endif %}
+        </span>
+      </div>
+      <svg aria-hidden="true" class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+
+    <!-- Floating Project Switcher Dropdown -->
+    <div id="project-switcher-dropdown" class="project-switcher-dropdown hidden" onclick="event.stopPropagation();">
+      <div class="switcher-header">
+        <span>SWITCH PROJECT WORKSPACE</span>
+        <span class="switcher-count">{{ projects | length }}</span>
+      </div>
+
+      <div class="switcher-list">
+        {% for p in projects %}
+        <form method="post" action="/projects/{{ p.id }}/focus" class="switcher-item-form">
+          <button type="submit" class="switcher-item {% if focused_project and focused_project.id == p.id %}active{% endif %}">
+            <span class="switcher-dot {% if focused_project and focused_project.id == p.id %}active{% endif %}"></span>
+            <div class="switcher-item-info">
+              <div class="switcher-item-title">
+                <strong>{{ p.name }}</strong>
+                {% if p.alias %}<span class="tag-alias">{{ p.alias }}</span>{% endif %}
+                <code class="switcher-branch">{{ p.default_branch or 'main' }}</code>
+              </div>
+              <span class="switcher-path" title="{{ p.repo_path }}">{{ p.repo_path }}</span>
+            </div>
+            {% if focused_project and focused_project.id == p.id %}
+            <span class="switcher-check">&#10003;</span>
+            {% endif %}
+          </button>
+        </form>
+        {% else %}
+        <div class="switcher-item">
+          <div class="switcher-item-info">
+            <span class="switcher-path">No repositories registered yet.</span>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="switcher-footer">
+        <button type="button" class="switcher-add-btn" onclick="window.toggleAddProjectModal(event)">
+          <svg aria-hidden="true" class="icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          Register New Repository...
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Vault Path Badge -->
+  <div class="vault-path">
+    <svg aria-hidden="true" class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+    <span>{% if focused_project %}{{ focused_project.obsidian_path or 'Projects/' ~ focused_project.slug }}{% else %}No vault folder{% endif %}</span>
+  </div>
+
+  <!-- Quick Actions Bar (Relocated from removed Top Bar) -->
+  <div class="sidebar-quick-actions" aria-label="Quick Actions">
+    {% if focused_project %}
+    <button type="button" class="quick-action-btn" hx-get="/projects/{{ focused_project.id }}/client-report" hx-target="#client-report-panel" hx-swap="innerHTML" title="Client Progress & Release Report">
+      <span>&#128203;</span> Report
+    </button>
+    {% endif %}
+    <button type="button" class="quick-action-btn" onclick="window.toggleCommandPalette && window.toggleCommandPalette()" title="Command Palette (Ctrl+K)">
+      <span>&#9889;</span> <kbd>Ctrl K</kbd>
+    </button>
+    <a href="/" class="quick-action-btn" title="Reload Cockpit">
+      <span>&#8635;</span> Sync
+    </a>
+    <button type="button" class="quick-action-btn" onclick="window.toggleTessellaTheme && window.toggleTessellaTheme()" title="Toggle Dark/Light Theme">
+      <span>&#9728;</span>
+    </button>
+  </div>
+
+  <!-- Primary Cockpit Navigation -->
+  <nav aria-label="Cockpit Views">
+    <div class="section-label">WORKSPACE</div>
+
+    <button type="button" class="nav-item active" data-view="workstation" onclick="switchCockpitView('workstation')">
+      <svg aria-hidden="true" class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="14" rx="2"/><path d="M8 21h8M12 17v4M7 8h4M7 12h7"/></svg>
+      <span>Workstation</span>
+      {% set open_wi_count = work_items | rejectattr('status', 'in', ['DONE', 'ABANDONED']) | list | length %}
+      {% if open_wi_count %}<em class="nav-badge tone-indigo" id="workstation-open-badge">{{ open_wi_count }}</em>{% endif %}
+    </button>
+
+    <button type="button" class="nav-item" data-view="approvals" onclick="switchCockpitView('approvals')">
+      <svg aria-hidden="true" class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      <span>Approval Gate</span>
+      {% if pending_approvals_count %}<em class="nav-badge">{{ pending_approvals_count }} Pending</em>{% endif %}
+    </button>
+
+    <button type="button" class="nav-item" data-view="runs" onclick="switchCockpitView('runs')">
+      <svg aria-hidden="true" class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>Agent Runs &amp; Traces</span>
+      {% if active_runs_count %}
+      <em class="nav-badge live">
+        <span class="status-dot cyan pulse"></span>
+        {{ active_runs_count }} Live
+      </em>
+      {% endif %}
+    </button>
+
+    <button type="button" class="nav-item" data-view="memory" onclick="switchCockpitView('memory')">
+      <svg aria-hidden="true" class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>Obsidian Memory</span>
+    </button>
+  </nav>
+
+  <div class="nav-spacer"></div>
+
+  <!-- Runtime Status Card with Active Adapter Switcher -->
+  <div class="runtime-card">
+    <div class="runtime-heading">
+      <span>RUNTIME STATUS</span>
+      <span class="all-systems{% if not adapter_health.ok %} amber-text{% endif %}" title="{{ adapter_health.detail }}">
+        <span class="status-dot{% if not adapter_health.ok %} amber{% endif %}"></span>
+        {{ adapter_health.label }}
+      </span>
+    </div>
+
+    <label>ACTIVE ADAPTER</label>
+    {% if focused_project %}
+    <form method="post" action="/projects/{{ focused_project.id }}/adapter" hx-post="/projects/{{ focused_project.id }}/adapter" style="margin: 4px 0 8px;">
+      <div class="adapter-select" style="padding: 4px 6px;">
+        <select name="preferred_adapter" onchange="this.form.submit()" style="background: transparent; color: inherit; border: 0; font-size: var(--fs-sm); font-weight: 600; width: 100%; cursor: pointer; outline: none;">
+          <option value="antigravity" {% if focused_project.preferred_adapter == 'antigravity' %}selected{% endif %}>Antigravity (agy)</option>
+          <option value="hermes" {% if focused_project.preferred_adapter == 'hermes' %}selected{% endif %}>Hermes CLI</option>
+          <option value="claude_code" {% if focused_project.preferred_adapter == 'claude_code' %}selected{% endif %}>Claude Code</option>
+          <option value="noop" {% if focused_project.preferred_adapter == 'noop' %}selected{% endif %}>Noop (Test)</option>
+        </select>
+      </div>
+    </form>
+    <form method="post" action="/projects/{{ focused_project.id }}/auto-approve-notes" class="auto-notes-toggle" style="margin: 0 0 8px;">
+      <input type="hidden" name="return_to" value="/" />
+      <input type="hidden" name="enabled" value="{{ 'off' if focused_project.auto_approve_generated_notes else 'on' }}" />
+      <label style="display: flex; gap: 6px; align-items: flex-start; font-size: var(--fs-sm); line-height: 1.35; cursor: pointer; text-transform: none; letter-spacing: 0;">
+        <input type="checkbox" name="auto_notes_checkbox" data-setting="auto-approve-generated-notes" onchange="this.form.submit()" {% if focused_project.auto_approve_generated_notes %}checked{% endif %} style="margin-top: 2px;" />
+        <span>Auto-write Tessella-generated notes (episodes &amp; scan refresh). Agent-written notes always need approval.</span>
+      </label>
+    </form>
+    {% else %}
+    <div class="adapter-select">
+      <span>
+        <strong>No project</strong>
+        <small>Register a repository to pick an adapter</small>
+      </span>
+    </div>
+    {% endif %}
+
+    <div class="mcp-list">
+      {% for srv in mcp_servers %}
+      <div title="{{ srv.detail }}">
+        <span class="status-dot{% if not srv.ok %} amber{% endif %}"></span>
+        <span>{{ srv.name }}</span>
+        <small>{{ srv.label }}</small>
+      </div>
+      {% endfor %}
+    </div>
+
+    <form method="post" action="{% if focused_project %}/projects/{{ focused_project.id }}/seed-from-vault{% else %}#{% endif %}" style="margin: 0;" onsubmit="if(window.showToast) showToast('Searching cross-project Obsidian vault for reusable patterns...', 'info');">
+      <button type="submit" class="seed-button" title="Propose starter architectural patterns from prior projects in your Obsidian vault">
+        <svg aria-hidden="true" class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+        Seed from Vault
+      </button>
+    </form>
+  </div>
+</aside>

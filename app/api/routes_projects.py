@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 import json
 import sqlite3
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -14,6 +15,7 @@ from app.api.deps import (
     get_db,
     get_settings,
     is_htmx,
+    return_url,
     templates,
     wants_json,
 )
@@ -81,8 +83,14 @@ async def create_project(
             context=ctx,
         )
     if wants_json(request):
-        return JSONResponse(asdict(project), status_code=201)
-    return RedirectResponse(url="/", status_code=303)
+        body = asdict(project)
+        if svc.last_warnings:
+            body["warnings"] = list(svc.last_warnings)
+        return JSONResponse(body, status_code=201)
+    toast = f"Registered {project.name}"
+    if svc.last_warnings:
+        toast += " — warning: " + "; ".join(svc.last_warnings)
+    return RedirectResponse(url=f"/?{urlencode({'toast': toast[:300]})}", status_code=303)
 
 
 @router.post("/{project_id}/focus")
@@ -131,6 +139,58 @@ async def update_project_adapter(
     return RedirectResponse(url="/", status_code=303)
 
 
+@router.post("/{project_id}/test-command")
+async def set_project_test_command(
+    project_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Set the project's custom test command; an empty value clears it (auto-detect)."""
+    if "application/json" in request.headers.get("Content-Type", ""):
+        data = await request.json()
+    else:
+        form = await request.form()
+        data = dict(form)
+    command = str(data.get("test_command", "")).strip()
+    updated = ProjectService(conn, settings).update_project(project_id, test_command=command)
+    if wants_json(request):
+        return JSONResponse(asdict(updated))
+    from app.api.deps import safe_return_to, toast_url
+
+    msg = f"Test command set to {command}" if command else "Test command cleared (auto-detect)"
+    target = safe_return_to(data.get("return_to"), "/")
+    return RedirectResponse(url=toast_url(target, msg), status_code=303)
+
+
+@router.post("/{project_id}/auto-approve-notes")
+async def set_auto_approve_generated_notes(
+    project_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Toggle the per-project standing approval for Tessella-generated (deterministic) notes."""
+    if "application/json" in request.headers.get("Content-Type", ""):
+        data = await request.json()
+    else:
+        form = await request.form()
+        data = dict(form)
+    raw = data.get("enabled", data.get("auto_approve_generated_notes", ""))
+    enabled = str(raw).strip().lower() in ("1", "true", "on", "yes")
+    updated = ProjectService(conn, settings).update_project(
+        project_id, auto_approve_generated_notes=enabled
+    )
+    if wants_json(request):
+        return JSONResponse(asdict(updated))
+    from app.api.deps import back_redirect
+
+    state = "ON" if enabled else "OFF"
+    return await back_redirect(
+        request, RedirectResponse(url=f"/?toast=Auto-write+generated+notes+{state}", status_code=303)
+    ) or RedirectResponse(url="/", status_code=303)
+
+
 @router.post("/{project_id}/seed-obsidian")
 def seed_project_obsidian_docs(
     project_id: int,
@@ -151,8 +211,41 @@ def seed_project_obsidian_docs(
     return RedirectResponse(url="/", status_code=303)
 
 
+@router.post("/{project_id}/seed-from-vault")
+async def seed_project_from_cross_project_vault(
+    project_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.knowledge_reuse import KnowledgeReuseService
+
+    query = ""
+    if "application/json" in request.headers.get("Content-Type", ""):
+        data = await request.json()
+        query = str(data.get("query") or "").strip()
+    else:
+        form = await request.form()
+        query = str(form.get("query") or "").strip()
+
+    approval = KnowledgeReuseService(conn, settings).propose_project_starter_knowledge(
+        project_id,
+        query=query,
+    )
+    if is_htmx(request):
+        ctx = build_dashboard_context(conn, settings)
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/approvals.html",
+            context=ctx,
+        )
+    if wants_json(request):
+        return JSONResponse(asdict(approval), status_code=201)
+    return RedirectResponse(url="/", status_code=303)
+
+
 @router.post("/{project_id}/scan")
-def scan_project_codebase(
+async def scan_project_codebase(
     project_id: int,
     request: Request,
     conn: sqlite3.Connection = Depends(get_db),
@@ -191,7 +284,7 @@ def scan_project_codebase(
             },
             status_code=201,
         )
-    return RedirectResponse(url="/", status_code=303)
+    return RedirectResponse(url=await return_url(request), status_code=303)
 
 
 @router.get("/{project_id}/rules-sync/preview")
@@ -316,5 +409,94 @@ def export_client_report_endpoint(
 
     return HTMLResponse(content=html_content, status_code=200, headers=headers)
 
+@router.get("/{project_id}/notes/search")
+def search_project_notes(
+    project_id: int,
+    request: Request,
+    q: str = "",
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Read-only live vault search; returns only path-jailed vault Markdown notes."""
+    from app.repositories.notes import NoteRepository
+    from app.services.obsidian import ObsidianBriefingReader
+
+    ProjectService(conn, settings).get_project(project_id)
+    query = (q or "").strip()[:200]
+    hits: list[dict[str, str]] = []
+    if query:
+        reader = ObsidianBriefingReader(settings.vault_root)
+        for note in NoteRepository(conn).search_fts(project_id, query, limit=30):
+            if not note.obsidian_rel_path:
+                continue
+            try:
+                reader.resolve_safe_markdown_path(note.obsidian_rel_path)
+            except Exception:
+                continue
+            flat = " ".join(note.content.split())
+            hits.append(
+                {
+                    "title": note.title,
+                    "rel_path": note.obsidian_rel_path,
+                    "preview": flat[:160],
+                    "note_type": str(note.note_type),
+                }
+            )
+            if len(hits) >= 10:
+                break
+    return templates.TemplateResponse(
+        request=request,
+        name="partials/notes_search_results.html",
+        context={"hits": hits, "query": query},
+    )
 
 
+def _render_eval_matrix(request: Request, svc, project_id: int, status_code: int = 200) -> Response:
+    from app.services.eval_harness import BUILTIN_SUITE_NAME
+
+    return templates.TemplateResponse(
+        request=request,
+        name="partials/eval_matrix.html",
+        context={
+            "project_id": project_id,
+            "evals": svc.list_recent(limit=30),
+            "summary": svc.get_suite_summary(BUILTIN_SUITE_NAME),
+            "pending": svc.pending_count(project_id),
+        },
+        status_code=status_code,
+    )
+
+
+@router.get("/{project_id}/evals")
+def list_project_evals(
+    project_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.services.eval_harness import EvalHarnessService
+
+    ProjectService(conn, settings).get_project(project_id)
+    svc = EvalHarnessService(conn, settings)
+    return _render_eval_matrix(request, svc, project_id)
+
+
+@router.post("/{project_id}/evals/run")
+def run_project_evals(
+    project_id: int,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Enqueue the built-in eval suite on the worker queue (never executes in-request)."""
+    from app.services.eval_harness import EvalHarnessService
+
+    project = ProjectService(conn, settings).get_project(project_id)
+    svc = EvalHarnessService(conn, settings)
+    run_ids = svc.enqueue_suite(project)
+    worker = getattr(request.app.state, "worker", None)
+    if worker is not None:
+        worker.notify()
+    if is_htmx(request):
+        return _render_eval_matrix(request, svc, project_id, status_code=202)
+    return JSONResponse({"enqueued": run_ids}, status_code=202)

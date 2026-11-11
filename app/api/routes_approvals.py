@@ -13,6 +13,7 @@ from app.api.deps import (
     get_db,
     get_settings,
     is_htmx,
+    return_url,
     templates,
     wants_json,
 )
@@ -126,7 +127,7 @@ async def approve_proposal(
         )
     if wants_json(request):
         return JSONResponse(asdict(approved))
-    return RedirectResponse(url="/", status_code=303)
+    return RedirectResponse(url=await return_url(request), status_code=303)
 
 
 @router.post("/{approval_id}/reject")
@@ -159,4 +160,4 @@ async def reject_proposal(
         )
     if wants_json(request):
         return JSONResponse(asdict(rejected))
-    return RedirectResponse(url="/", status_code=303)
+    return RedirectResponse(url=await return_url(request), status_code=303)

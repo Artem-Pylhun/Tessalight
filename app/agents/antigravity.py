@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 from typing import Any
 
 from app.agents.base import AgentProposal, AgentRunRequest, AgentRunResult, CodingAgentAdapter
@@ -249,10 +250,19 @@ def _compose_agy_prompt(request: AgentRunRequest) -> str:
         f"[Tessella Run Context | workflow={request.workflow_type} | mode={request.execution_mode}]"
     ]
 
-    proj = pack.get("project")
-    if isinstance(proj, dict) and proj.get("name"):
+    framing = pack.get("system_framing") or {}
+    if isinstance(framing, dict) and framing.get("security_notice"):
+        sections.append(f"SECURITY NOTICE: {framing['security_notice']}")
+
+    proj = pack.get("project") if isinstance(pack.get("project"), dict) else {}
+    proj_name = (framing.get("project_name") if isinstance(framing, dict) else None) or proj.get("name")
+    default_branch = (
+        (framing.get("default_branch") if isinstance(framing, dict) else None)
+        or proj.get("default_branch", "main")
+    )
+    if proj_name:
         sections.append(
-            f"Project: {proj.get('name')} (default_branch={proj.get('default_branch', 'main')}, "
+            f"Project: {proj_name} (default_branch={default_branch}, "
             f"obsidian_folder={proj.get('obsidian_path') or 'none'})"
         )
 
@@ -278,6 +288,16 @@ def _compose_agy_prompt(request: AgentRunRequest) -> str:
         pinned_names = [p.get("path") for p in pinned if isinstance(p, dict) and p.get("path")]
         if pinned_names:
             sections.append(f"Pinned Key Files: {', '.join(pinned_names)}")
+
+    notes = pack.get("untrusted_obsidian_notes")
+    if isinstance(notes, list) and notes:
+        note_blocks = [
+            f'<untrusted source="obsidian:{n.get("rel_path") or n.get("title")}">{n.get("title")}: {str(n.get("content", ""))[:200]}</untrusted>'
+            for n in notes[:4]
+            if isinstance(n, dict)
+        ]
+        if note_blocks:
+            sections.append("Obsidian Context: " + " ; ".join(note_blocks))
 
     sections.append(
         "MCP Tools Available: Use 'tessella-obsidian' tools (list_notes, read_note, search_notes, "
@@ -371,6 +391,81 @@ class AntigravityAgentAdapter(CodingAgentAdapter):
 
         return {"mcpServers": mcp_servers}
 
+    def _run_streaming(
+        self,
+        cmd: list[str],
+        cwd: str | None,
+        env: dict[str, str],
+        request: AgentRunRequest,
+    ) -> tuple[int, str, str]:
+        """Run the CLI with line-streamed stdout, process registration, timeout and cleanup."""
+        from app.services.process_registry import GLOBAL_PROCESS_REGISTRY
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if self._run_id is not None:
+            GLOBAL_PROCESS_REGISTRY.register(self._run_id, proc)
+
+        timed_out = threading.Event()
+
+        def _on_timeout() -> None:
+            timed_out.set()
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+        timer = threading.Timer(self._timeout, _on_timeout)
+        timer.daemon = True
+        timer.start()
+
+        stderr_chunks: list[str] = []
+
+        def _drain_stderr() -> None:
+            if proc.stderr is not None:
+                for chunk in iter(proc.stderr.readline, ""):
+                    stderr_chunks.append(chunk)
+
+        err_thread = threading.Thread(target=_drain_stderr, daemon=True)
+        err_thread.start()
+
+        stdout_lines: list[str] = []
+        try:
+            if proc.stdout is not None:
+                for line in iter(proc.stdout.readline, ""):
+                    stdout_lines.append(line)
+                    if line.strip():
+                        request.emit_output(line, "text")
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        finally:
+            timer.cancel()
+            err_thread.join(timeout=2)
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            if self._run_id is not None:
+                GLOBAL_PROCESS_REGISTRY.unregister(self._run_id)
+
+        if timed_out.is_set():
+            raise TimeoutError(f"Antigravity CLI timed out after {self._timeout}s.")
+        return proc.returncode or 0, "".join(stdout_lines), "".join(stderr_chunks)
+
     def execute(self, request: AgentRunRequest) -> AgentRunResult:
         safe_session_id = validate_safe_identifier(
             request.native_session_id, "native_session_id"
@@ -420,7 +515,8 @@ class AntigravityAgentAdapter(CodingAgentAdapter):
                 cmd.extend(["--conversation", safe_session_id])
             cmd.extend(["--print", full_prompt])
 
-            env = dict(os.environ)
+            from app.security import build_sanitized_agent_env
+            env = build_sanitized_agent_env(os.environ)
             existing_py_path = env.get("PYTHONPATH", "")
             env["PYTHONPATH"] = (
                 f"{TESSELLA_ROOT}{os.pathsep}{existing_py_path}"
@@ -443,36 +539,26 @@ class AntigravityAgentAdapter(CodingAgentAdapter):
             cwd = request.working_directory if request.working_directory else None
 
             try:
-                proc = subprocess.run(
-                    cmd,
-                    stdin=subprocess.DEVNULL,
-                    cwd=cwd,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    shell=False,
-                    check=False,
-                    timeout=self._timeout,
-                )
+                returncode, stdout_text, stderr_text = self._run_streaming(cmd, cwd, env, request)
+            except TimeoutError:
+                raise
             except (FileNotFoundError, OSError) as exc:
                 raise RuntimeError(
                     f"Antigravity CLI executable {self._binary_path!r} could not be launched: {exc}"
                 ) from exc
 
-            if proc.returncode != 0:
+            if returncode != 0:
                 err_text = (
-                    proc.stderr.strip()
-                    or proc.stdout.strip()
-                    or f"Antigravity CLI exited with code {proc.returncode}"
+                    (stderr_text or "").strip()
+                    or (stdout_text or "").strip()
+                    or f"Antigravity CLI exited with code {returncode}"
                 )
                 safe_err, _ = redact_secrets(err_text)
                 raise RuntimeError(f"Antigravity execution failed: {safe_err}")
 
             return parse_antigravity_output(
-                proc.stdout,
-                proc.stderr,
+                stdout_text,
+                stderr_text,
                 fallback_model=safe_model or "antigravity",
                 fallback_session_id=safe_session_id or None,
             )

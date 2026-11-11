@@ -1,0 +1,414 @@
+<!-- Tessella Workstation View (Faithful Port of React Cockpit Prototype) -->
+<section id="cockpit-view-workstation" class="cockpit-view-panel" data-view="workstation">
+  <!-- Morning Briefing Strip -->
+  <section class="briefing">
+    <div class="briefing-copy">
+      <span class="sun-icon">
+        <svg aria-hidden="true" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3v3M12 18v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M3 12h3M18 12h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/>
+        </svg>
+      </span>
+      <div>
+        <strong>{% if focused_project %}{{ focused_project.name }}{% else %}No project selected{% endif %}</strong>
+        <span>
+          {{ active_runs_count }} active run{{ '' if active_runs_count == 1 else 's' }} and
+          {{ pending_approvals_count }} decision{{ '' if pending_approvals_count == 1 else 's' }} need{{ 's' if pending_approvals_count == 1 else '' }} you.
+        </span>
+      </div>
+    </div>
+    <div class="kpis">
+      <div class="kpi {% if pending_approvals_count %}amber{% endif %}">
+        <span>Pending approvals</span>
+        <strong>{{ pending_approvals_count }}</strong>
+      </div>
+      <div class="kpi">
+        <span>Open tasks</span>
+        <strong>{{ open_tasks_count }}</strong>
+      </div>
+      <div class="kpi">
+        <span>Worktrees</span>
+        <strong>{{ active_worktrees_count }}</strong>
+      </div>
+      <div class="kpi emerald">
+        <span>Est. cost</span>
+        <strong>$0.00</strong>
+        <small>LOCAL</small>
+      </div>
+    </div>
+  </section>
+
+  <!-- Workstation Page Heading -->
+  <div class="page-heading">
+    <div>
+      <span class="eyebrow">PROJECT WORKSTATION</span>
+      <h1>Work items <small>{{ work_items | length }} total</small></h1>
+    </div>
+    <button type="button" class="primary-button" onclick="window.toggleAddWorkItemModal(event)">
+      <svg aria-hidden="true" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+      New Work Item <kbd>&#8984; N</kbd>
+    </button>
+  </div>
+
+  <!-- Status Filter Bar -->
+  <div class="filter-bar">
+    <button type="button" class="selected" data-filter="All" onclick="switchWorkstationFilter('All')">All</button>
+    <button type="button" data-filter="Planning" onclick="switchWorkstationFilter('Planning')">Planning</button>
+    <button type="button" data-filter="Needs Approval" onclick="switchWorkstationFilter('Needs Approval')">
+      Needs Approval <span>{{ pending_approvals_count }}</span>
+    </button>
+    <button type="button" data-filter="In Progress" onclick="switchWorkstationFilter('In Progress')">In Progress</button>
+    <button type="button" data-filter="Ready for Review" onclick="switchWorkstationFilter('Ready for Review')">Ready for Review</button>
+    <button type="button" data-filter="Abandoned" onclick="switchWorkstationFilter('Abandoned')">
+      Abandoned <span>{{ work_items | selectattr('status', 'equalto', 'ABANDONED') | list | length }}</span>
+    </button>
+  </div>
+
+  <!-- Status Filter Panels -->
+
+  <!-- 1. ALL (Pipeline Overview) -->
+  <div class="workstation-filter-panel" data-filter="All">
+    <div class="pipeline-summary">
+      <div class="pipeline-head">
+        <span>PIPELINE OVERVIEW</span>
+        {% set _n_open = work_items | rejectattr('status', 'equalto', 'ABANDONED') | list | length %}
+        <span>{{ _n_open }} item{{ '' if _n_open == 1 else 's' }}</span>
+      </div>
+
+      {% set _visible_items = work_items | rejectattr('status', 'equalto', 'ABANDONED') | list %}
+      {% if _visible_items %}
+        {% for wi in _visible_items %}
+          {% include "partials/work_item_card.html" %}
+        {% endfor %}
+      {% else %}
+    <div class="empty-state" style="padding: 18px; font-size: var(--fs-base); color: var(--muted); text-align: center;">No work items yet. Create one with New Work Item.</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <!-- Abandoned items (hidden from All) -->
+  <div class="workstation-filter-panel" data-filter="Abandoned" style="display: none;">
+    {% set _abandoned_items = work_items | selectattr('status', 'equalto', 'ABANDONED') | list %}
+    {% if _abandoned_items %}
+      {% for wi in _abandoned_items %}
+        {% include "partials/work_item_card.html" %}
+      {% endfor %}
+    {% else %}
+    <div class="empty-state" style="padding: 18px; font-size: var(--fs-base); color: var(--muted); text-align: center;">No abandoned work items.</div>
+    {% endif %}
+  </div>
+
+  <!-- 2. PLANNING STAGE CARD -->
+  <div class="workstation-filter-panel" data-filter="Planning" style="display: none;">
+    {% set planning_rendered = false %}
+    {% for wi in work_items if wi.status == 'PLANNING' %}
+      {% set planning_rendered = true %}
+      <article class="stage-card planning-card" style="margin-bottom: 16px;">
+        <header class="ticket-header">
+          <span class="ticket-number">#{{ wi.id }}</span>
+          <div class="ticket-title">
+            <div>
+              <span class="ticket-status cyan">PLANNING</span>
+              <span>{{ wi.kind }}</span>
+            </div>
+            <h2>{{ wi.title }}</h2>
+          </div>
+          <div class="ticket-right">
+            <span class="mode-pill cyan">
+              <svg aria-hidden="true" class="icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              READ_ONLY &middot; {{ focused_project.default_branch if focused_project else 'main' }}
+            </span>
+          </div>
+        </header>
+
+        {% include "partials/work_item_flow.html" %}
+
+        <div class="lifecycle-stepper tone-cyan">
+          <div class="lifecycle-stage done"><div class="lifecycle-line"><span class="lifecycle-node">&#10003;</span><i></i></div><span>Intake</span></div>
+          <div class="lifecycle-stage active"><div class="lifecycle-line"><span class="lifecycle-node">2</span><i></i></div><span>Plan</span><small>READ_ONLY</small></div>
+          <div class="lifecycle-stage future"><div class="lifecycle-line"><span class="lifecycle-node">3</span><i></i></div><span>Human Approved</span></div>
+          <div class="lifecycle-stage future"><div class="lifecycle-line"><span class="lifecycle-node">4</span><i></i></div><span>Controller Loop</span></div>
+          <div class="lifecycle-stage future"><div class="lifecycle-line"><span class="lifecycle-node">5</span></div><span>Diff Review</span></div>
+        </div>
+
+        <div class="stage-body">
+          <button type="button" class="spec-toggle" onclick="this.nextElementSibling.classList.toggle('hidden'); this.querySelector('.turn-icon').classList.toggle('turn');">
+            <span>
+              <svg aria-hidden="true" class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              Client Specification &amp; Requirements
+            </span>
+            <span class="turn-icon">
+              <svg aria-hidden="true" class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m6 9 6 6 6-6"/></svg>
+            </span>
+          </button>
+          <div class="spec-content">
+            <p>{{ wi.description or 'No extra specification provided.' }}</p>
+          </div>
+
+          <div class="discovery-strip">
+            <div class="discovery-icon">
+              <svg aria-hidden="true" class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+            </div>
+            <div>
+              <strong>Read-Only Architecture Discovery</strong>
+              <span>Ready to scan repository structure &amp; Obsidian notes for Work Item #{{ wi.id }}</span>
+            </div>
+          </div>
+        </div>
+
+        <footer class="stage-action planning-action">
+          <div>
+            <svg aria-hidden="true" class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span>No files can be changed until the plan is approved.</span>
+          </div>
+          <form method="post" action="/work-items/{{ wi.id }}/propose-plan" style="margin: 0;">
+            <button type="submit" class="cyan-action">
+              <svg aria-hidden="true" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              Generate Step-by-Step Plan <small>READ_ONLY</small>
+            </button>
+          </form>
+        </footer>
+      </article>
+    {% endfor %}
+
+    {% if not (work_items | selectattr('status','equalto','PLANNING') | list) %}
+    <div class="empty-state" style="padding: 18px; font-size: var(--fs-base); color: var(--muted); text-align: center;">No work items are in planning.</div>
+    {% endif %}
+  </div>
+
+  <!-- 3. NEEDS APPROVAL STAGE CARD -->
+  <div class="workstation-filter-panel" data-filter="Needs Approval" style="display: none;">
+    {% set approval_rendered = false %}
+    {% for ap in approvals if ap.status == 'PENDING' %}
+      {% set approval_rendered = true %}
+      <article class="stage-card gate-work-card" style="margin-bottom: 16px;">
+        <header class="ticket-header">
+          <span class="ticket-number">Gate #{{ ap.id }}</span>
+          <div class="ticket-title">
+            <div>
+              <span class="ticket-status amber">PENDING APPROVAL</span>
+              <span>{{ ap.proposal_type }}</span>
+            </div>
+            <h2>{{ ap.payload.title or ap.payload.rel_path or 'Approval Gate #' ~ ap.id }}</h2>
+          </div>
+          <div class="ticket-right">
+            <span class="mode-pill amber">
+              <span class="status-dot amber pulse"></span>
+              HUMAN GATE REQUIRED
+            </span>
+          </div>
+        </header>
+
+        <div class="lifecycle-stepper tone-amber">
+          <div class="lifecycle-stage done"><div class="lifecycle-line"><span class="lifecycle-node">&#10003;</span><i></i></div><span>Intake</span></div>
+          <div class="lifecycle-stage done"><div class="lifecycle-line"><span class="lifecycle-node">&#10003;</span><i></i></div><span>Plan</span><small>READ_ONLY</small></div>
+          <div class="lifecycle-stage active"><div class="lifecycle-line"><span class="lifecycle-node">3</span><i></i></div><span>Human Approved</span></div>
+          <div class="lifecycle-stage future"><div class="lifecycle-line"><span class="lifecycle-node">4</span><i></i></div><span>Controller Loop</span></div>
+          <div class="lifecycle-stage future"><div class="lifecycle-line"><span class="lifecycle-node">5</span></div><span>Diff Review</span></div>
+        </div>
+
+        <div class="stage-body">
+          {% if ap.proposal_type == 'propose_plan' and ap.payload.steps %}
+          <div class="plan-proposal">
+            <div class="proposal-title">
+              <span>
+                <svg aria-hidden="true" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                Proposed {{ ap.payload.steps | length }}-Step Implementation Plan
+              </span>
+              <code>propose_plan</code>
+            </div>
+            {% for s in ap.payload.steps %}
+            <div class="proposal-step">
+              <span>{{ loop.index }}</span>
+              <strong>{{ s.title or s.description }}</strong>
+              <code>{{ s.file or s.rel_path or 'codebase' }}</code>
+              <em>{{ s.verification or 'verify' }}</em>
+            </div>
+            {% endfor %}
+          </div>
+          {% elif ap.proposal_type in ('write_obsidian_note', 'append_obsidian_note') %}
+          <div class="discovery-strip">
+            <div class="discovery-icon">
+              <svg aria-hidden="true" class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/></svg>
+            </div>
+            <div>
+              <strong>Obsidian Vault Proposal</strong>
+              <span>Target: <code>{{ ap.payload.rel_path }}</code></span>
+            </div>
+          </div>
+          {% if ap.diff %}
+          <div class="unified-diff" style="margin-top: 10px; max-height: 200px; overflow-y: auto;">
+            <pre>{{ ap.diff }}</pre>
+          </div>
+          {% endif %}
+          {% else %}
+          <div style="padding: 12px; font-size: var(--fs-sm); color: var(--text);">
+            <code>{{ ap.payload_json }}</code>
+          </div>
+          {% endif %}
+        </div>
+
+        <footer class="stage-action gate-actions">
+          <div>
+            <svg aria-hidden="true" class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span>Safe deterministic execution upon human approval.</span>
+          </div>
+          <form method="post" action="/approvals/{{ ap.id }}/reject" style="display:inline; margin: 0;">
+            <button type="submit" class="secondary-action">Reject</button>
+          </form>
+          <form method="post" action="/approvals/{{ ap.id }}/approve" style="display:inline; margin: 0;">
+            <button type="submit" class="emerald-action">
+              <svg aria-hidden="true" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="20 6 9 17 4 12"/></svg>
+              Approve &amp; Execute
+            </button>
+          </form>
+        </footer>
+      </article>
+    {% endfor %}
+
+    {% if not (approvals | selectattr('status','equalto','PENDING') | list) %}
+    <div class="empty-state" style="padding: 18px; font-size: var(--fs-base); color: var(--muted); text-align: center;">No pending approvals.</div>
+    {% endif %}
+  </div>
+
+  <!-- 4. IN PROGRESS STAGE CARD -->
+  <div class="workstation-filter-panel" data-filter="In Progress" style="display: none;">
+    {% set in_progress_rendered = false %}
+    {% for wi in work_items if wi.status == 'IN_PROGRESS' %}
+      {% set in_progress_rendered = true %}
+      <article class="stage-card progress-card" style="margin-bottom: 16px;">
+        <header class="ticket-header">
+          <span class="ticket-number">#{{ wi.id }}</span>
+          <div class="ticket-title">
+            <div>
+              <span class="ticket-status indigo">IN_PROGRESS</span>
+              <span>{{ wi.kind }}</span>
+            </div>
+            <h2>{{ wi.title }}</h2>
+          </div>
+          <div class="ticket-right">
+            <span class="mode-pill branch">
+              <svg aria-hidden="true" class="icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 6a9 9 0 0 1-9 9"/></svg>
+              {{ wi.branch_name or ('wt/' ~ wi.id ~ '-work') }}
+              <span class="status-dot"></span>
+            </span>
+          </div>
+        </header>
+
+        {% include "partials/work_item_flow.html" %}
+
+        <div class="lifecycle-stepper tone-indigo">
+          <div class="lifecycle-stage done"><div class="lifecycle-line"><span class="lifecycle-node">&#10003;</span><i></i></div><span>Intake</span></div>
+          <div class="lifecycle-stage done"><div class="lifecycle-line"><span class="lifecycle-node">&#10003;</span><i></i></div><span>Plan</span><small>READ_ONLY</small></div>
+          <div class="lifecycle-stage done"><div class="lifecycle-line"><span class="lifecycle-node">&#10003;</span><i></i></div><span>Human Approved</span></div>
+          <div class="lifecycle-stage active"><div class="lifecycle-line"><span class="lifecycle-node">4</span><i></i></div><span>Controller Loop</span></div>
+          <div class="lifecycle-stage future"><div class="lifecycle-line"><span class="lifecycle-node">5</span></div><span>Diff Review</span></div>
+        </div>
+
+        {# Step checklist lives in partials/work_item_flow.html (single implementation). #}
+
+        <footer class="stage-action progress-actions">
+          <div>
+            <svg aria-hidden="true" class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M6 9v12"/></svg>
+            <span>Worktree active</span>
+          </div>
+          <form method="post" action="/work-items/{{ wi.id }}/run-tests" class="inline-action-form">
+            <button type="submit" class="secondary-action">Run Worktree Pytest</button>
+          </form>
+          <form method="post" action="/work-items/{{ wi.id }}/transition" class="inline-action-form">
+            <input type="hidden" name="to_status" value="READY_FOR_REVIEW" />
+            <input type="hidden" name="actor" value="human" />
+            <input type="hidden" name="flexible" value="true" />
+            <button type="submit" class="secondary-action" style="color: var(--emerald);">Move to Review &rarr;</button>
+          </form>
+        </footer>
+      </article>
+    {% endfor %}
+
+    {% if not (work_items | selectattr('status','equalto','IN_PROGRESS') | list) %}
+    <div class="empty-state" style="padding: 18px; font-size: var(--fs-base); color: var(--muted); text-align: center;">No work items are in progress.</div>
+    {% endif %}
+  </div>
+
+  <!-- 5. READY FOR REVIEW STAGE CARD -->
+  <div class="workstation-filter-panel" data-filter="Ready for Review" style="display: none;">
+    {% set in_review_rendered = false %}
+    {% for wi in work_items if wi.status == "READY_FOR_REVIEW" %}
+      {% set in_review_rendered = true %}
+      <article class="stage-card review-card" style="margin-bottom: 16px;">
+        <header class="ticket-header">
+          <span class="ticket-number">#{{ wi.id }}</span>
+          <div class="ticket-title">
+            <div>
+              <span class="ticket-status emerald">READY_FOR_REVIEW</span>
+              <span>{{ wi.kind }}</span>
+            </div>
+            <h2>{{ wi.title }}</h2>
+          </div>
+          <div class="ticket-right">
+            <span class="mode-pill branch">
+              <svg aria-hidden="true" class="icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 6a9 9 0 0 1-9 9"/></svg>
+              {{ wi.branch_name or ('wt/' ~ wi.id ~ '-work') }}
+            </span>
+          </div>
+        </header>
+
+        {% include "partials/work_item_flow.html" %}
+
+        <div class="lifecycle-stepper tone-emerald">
+          <div class="lifecycle-stage done"><div class="lifecycle-line"><span class="lifecycle-node">&#10003;</span><i></i></div><span>Intake</span></div>
+          <div class="lifecycle-stage done"><div class="lifecycle-line"><span class="lifecycle-node">&#10003;</span><i></i></div><span>Plan</span><small>READ_ONLY</small></div>
+          <div class="lifecycle-stage done"><div class="lifecycle-line"><span class="lifecycle-node">&#10003;</span><i></i></div><span>Human Approved</span></div>
+          <div class="lifecycle-stage done"><div class="lifecycle-line"><span class="lifecycle-node">&#10003;</span><i></i></div><span>Controller Loop</span></div>
+          <div class="lifecycle-stage active"><div class="lifecycle-line"><span class="lifecycle-node">5</span></div><span>Diff Review</span></div>
+        </div>
+
+        <div class="stage-body review-body">
+          {% set rev = pr_reviews.get(wi.id) %}
+          {% if rev and rev.review %}
+          <div class="verified-summary">
+            <svg aria-hidden="true" class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+            <strong>{{ rev.review.ahead_commits }} commits ahead of {{ rev.default_branch or 'main' }}</strong>
+            <span>{{ 'Clean worktree' if rev.review.is_clean else 'Dirty worktree' }}</span>
+          </div>
+          {% if rev.branch_diff %}
+          <button type="button" class="secondary-action" style="margin-top: 10px;" data-action="open-full-diff" onclick="window.openWorkItemCard && openWorkItemCard({{ wi.id }}, true, true)">Open full diff &amp; line comments</button>
+          {% endif %}
+          {% else %}
+          <div class="verified-summary">
+            <svg aria-hidden="true" class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+            <strong>Verification Passed</strong>
+            <span>Ready for human merge confirmation</span>
+          </div>
+          {% endif %}
+        </div>
+
+        <footer class="stage-action review-actions">
+          <div>
+            <svg aria-hidden="true" class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span>Merge into main (safe --no-ff merge), or merge yourself: <code>git merge --no-ff {{ wi.branch_name or 'branch' }}</code> then confirm.</span>
+          </div>
+          {% if focused_project %}
+          <button type="button" class="secondary-action" hx-get="/projects/{{ focused_project.id }}/client-report" hx-target="#client-report-panel" hx-swap="innerHTML">Export Client Report</button>
+          {% endif %}
+          <form method="post" action="/work-items/{{ wi.id }}/merge" class="inline-action-form">
+            <input type="hidden" name="actor" value="human" />
+            <input type="hidden" name="return_to" value="/?view=workstation&amp;wi={{ wi.id }}" /><input type="hidden" name="toast" value="#{{ wi.id }} &rarr; Done" />
+            <button type="submit" class="secondary-action" title="Use after merging the branch yourself">Confirm merged &rarr; Done</button>
+          </form>
+          <form method="post" action="/work-items/{{ wi.id }}/merge-into-main" class="inline-action-form">
+            <input type="hidden" name="actor" value="human" />
+            <input type="hidden" name="return_to" value="/?view=workstation&amp;wi={{ wi.id }}" />
+            <button type="submit" class="emerald-action" data-confirm-click="Click again to merge" title="git merge --no-ff into the main checkout after preflight checks; aborted on failure">
+              <svg aria-hidden="true" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 15l-6-6-6 6"/></svg>
+              Merge into main
+            </button>
+          </form>
+        </footer>
+      </article>
+    {% endfor %}
+
+    {% if not (work_items | selectattr("status","equalto","READY_FOR_REVIEW") | list) %}
+    <div class="empty-state" style="padding: 18px; font-size: var(--fs-base); color: var(--muted); text-align: center;">No work items are ready for review.</div>
+    {% endif %}
+  </div>
+</section>

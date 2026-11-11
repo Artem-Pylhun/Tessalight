@@ -13,29 +13,29 @@
     <div class="project-header-line" style="display: flex; justify-content: space-between; align-items: center; gap: 0.4rem; min-width: 0;">
       <div style="display: flex; align-items: center; gap: 0.35rem; min-width: 0; overflow: hidden;">
         <span class="tab-dot {% if p.is_focused %}tab-dot-active{% endif %}" style="flex-shrink: 0;"></span>
-        <strong style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.88rem;">{{ p.name }}</strong>
-        {% if p.alias %}<span class="tag" style="font-size: 0.65rem; padding: 0.05rem 0.3rem;">{{ p.alias }}</span>{% endif %}
+        <strong style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-base);">{{ p.name }}</strong>
+        {% if p.alias %}<span class="tag" style="font-size: var(--fs-2xs); padding: 0.05rem 0.3rem;">{{ p.alias }}</span>{% endif %}
       </div>
       <div style="flex-shrink: 0;">
         {% if not p.is_focused %}
         <form method="post" action="/projects/{{ p.id }}/focus" style="margin: 0;">
-          <button type="submit" class="btn-small btn-secondary" style="font-size: 0.7rem; padding: 0.15rem 0.45rem;">Focus</button>
+          <button type="submit" class="btn-small btn-secondary" style="font-size: var(--fs-xs); padding: 0.15rem 0.45rem;">Focus</button>
         </form>
         {% else %}
-        <span class="tag active" style="font-size: 0.68rem; padding: 0.1rem 0.35rem;">Active</span>
+        <span class="tag active" style="font-size: var(--fs-xs); padding: 0.1rem 0.35rem;">Active</span>
         {% endif %}
       </div>
     </div>
 
-    <div class="meta" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; font-size: 0.72rem; color: var(--muted); margin: 0.15rem 0;" title="{{ p.repo_path }}">
+    <div class="meta" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; font-size: var(--fs-xs); color: var(--muted); margin: 0.15rem 0;" title="{{ p.repo_path }}">
       <code>{{ p.repo_path }}</code>
     </div>
 
     <div class="project-footer-line" style="display: flex; justify-content: space-between; align-items: center; gap: 0.35rem; margin-top: 0.15rem;">
-      <span class="tag adapter-pill adapter-{{ p.preferred_adapter }}" style="font-size: 0.68rem; padding: 0.1rem 0.35rem;">{{ p.preferred_adapter }}</span>
+      <span class="tag adapter-pill adapter-{{ p.preferred_adapter }}" style="font-size: var(--fs-xs); padding: 0.1rem 0.35rem;">{{ p.preferred_adapter }}</span>
       {% if p.is_focused %}
       <form method="post" action="/projects/{{ p.id }}/scan" hx-post="/projects/{{ p.id }}/scan" hx-target="#approvals-panel" hx-swap="innerHTML" data-refresh-panels="approvals,projects" style="margin: 0;" onsubmit="if(window.showToast) showToast('🔍 Scanning codebase components and generating Obsidian note proposals...', 'info'); setTimeout(function(){ var ap = document.getElementById('approvals-panel'); if (ap) { ap.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); ap.style.outline = '2px solid var(--accent, #4dabf7)'; setTimeout(function(){ ap.style.outline = ''; }, 2000); } }, 250);">
-        <button type="submit" class="btn-small btn-secondary" style="font-size: 0.7rem; padding: 0.15rem 0.45rem;" title="Scan codebase components and propose structured Obsidian notes">&#128269; Scan &amp; Seed</button>
+        <button type="submit" class="btn-small btn-secondary" style="font-size: var(--fs-xs); padding: 0.15rem 0.45rem;" title="Scan codebase components and propose structured Obsidian notes">&#128269; Scan &amp; Seed</button>
       </form>
       {% endif %}
     </div>
@@ -71,6 +71,7 @@
         <select name="preferred_adapter">
           <option value="antigravity" selected>Antigravity (agy)</option>
           <option value="hermes">Hermes CLI</option>
+          <option value="claude_code">Claude Code</option>
           <option value="noop">Noop (Test)</option>
         </select>
       </label>

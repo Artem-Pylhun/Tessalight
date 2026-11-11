@@ -18,7 +18,7 @@
     paletteBackdrop.innerHTML =
       '<div class="command-palette-modal" onclick="event.stopPropagation()">' +
         '<div class="palette-input-wrap">' +
-          '<span style="font-size:1.1rem; color:var(--accent);">&#9889;</span>' +
+          '<span style="font-size:var(--fs-md); color:var(--accent);">&#9889;</span>' +
           '<input type="text" class="palette-input" id="palette-search-input" placeholder="Type a command, project, or work item..." autocomplete="off">' +
           '<span class="palette-kbd">ESC</span>' +
         '</div>' +

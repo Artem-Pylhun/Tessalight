@@ -7,6 +7,7 @@ from app.agents.base import (
     AgentRunResult,
     CodingAgentAdapter,
 )
+from app.agents.claude_code import ClaudeCodeAdapter, ClaudeCodeAgentAdapter
 from app.agents.hermes import HermesAgentAdapter, HermesCLIAdapter
 from app.agents.noop import NoopAgentAdapter
 
@@ -16,6 +17,8 @@ __all__ = [
     "AgentRunResult",
     "AgyCLIAdapter",
     "AntigravityAgentAdapter",
+    "ClaudeCodeAdapter",
+    "ClaudeCodeAgentAdapter",
     "CodingAgentAdapter",
     "HermesAgentAdapter",
     "HermesCLIAdapter",
